@@ -1,0 +1,21 @@
+dist/
+dist-guardian/
+android-app/build/
+android-app/native/*.so
+assets/*.zip
+assets/*.gz
+*.keystore
+*.jks
+*.exe
+*.apk
+*.zip
+cache/
+*.log
+# 密钥与个人数据绝不进仓库
+warp-accounts.json
+*account*.json
+subscription.txt
+# 博客教程/录制脚本只本地使用
+博客*/
+脚本*/
+*.local.md

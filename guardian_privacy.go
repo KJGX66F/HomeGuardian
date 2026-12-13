@@ -1,0 +1,299 @@
+package main
+
+// v29：首次使用引导 + 本机零日志 + BUG 报告。
+// 零日志口径说准：软件不收集、不上传、没有我们的服务器，密钥只存本机；
+// 日志默认只放内存、不写文件、退出清理。流量经过的 WARP/家宽节点
+// 运营方能看到连接记录，这不是本软件能保证的，面板文案诚实写明。
+
+import (
+	"encoding/json"
+	"fmt"
+	"os"
+	"path/filepath"
+	"regexp"
+	"runtime"
+	"strings"
+	"sync"
+	"time"
+)
+
+const privacyNoteText = "本机零日志：本软件不收集、不上传任何数据，没有我们的服务器；WARP 账户密钥只保存在这台电脑上。" +
+	"零日志模式默认开：不写日志文件、不留连接历史，日志只在内存里临时显示，退出自动清理。" +
+	"诚实说明：流量会经过 Cloudflare WARP 和家宽节点，运营方能看到连接记录——本软件保证的是自己不记录、不收集，不吹绝对匿名。"
+
+// ---------- 零日志设置（默认开） ----------
+
+type privacySetting struct {
+	ZeroLog   *bool `json:"zeroLog,omitempty"`
+	GuideDone bool  `json:"guideDone,omitempty"`
+}
+
+func privacyFile() string { return filepath.Join(guardianDir(), "privacy.json") }
+
+func loadPrivacySetting() privacySetting {
+	var s privacySetting
+	if b, err := os.ReadFile(privacyFile()); err == nil {
+		json.Unmarshal(b, &s)
+	}
+	return s
+}
+
+func savePrivacySetting(s privacySetting) {
+	os.MkdirAll(guardianDir(), 0o700)
+	b, _ := json.MarshalIndent(s, "", " ")
+	tmp := privacyFile() + ".tmp"
+	if os.WriteFile(tmp, b, 0o600) == nil {
+		os.Rename(tmp, privacyFile())
+	}
+}
+
+// zeroLogEnabled 默认开；用户在日志页临时关掉 = 诊断日志写文件。
+func zeroLogEnabled() bool {
+	s := loadPrivacySetting()
+	return s.ZeroLog == nil || *s.ZeroLog
+}
+
+func setZeroLog(on bool) {
+	s := loadPrivacySetting()
+	s.ZeroLog = &on
+	savePrivacySetting(s)
+	if on {
+		// 切回零日志：立刻删已有日志文件，内存日志保留当前会话供查看
+		os.Remove(filepath.Join(guardianDir(), "mihomo.log"))
+	}
+}
+
+// ---------- 内存日志（零日志模式不落盘） ----------
+
+const kernelLogMemCap = 256 << 10
+
+type memLogBuffer struct {
+	mu  sync.Mutex
+	buf []byte
+}
+
+var kernelLogMem = &memLogBuffer{}
+
+func (m *memLogBuffer) Write(p []byte) (int, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.buf = append(m.buf, p...)
+	if len(m.buf) > kernelLogMemCap {
+		m.buf = append([]byte{}, m.buf[len(m.buf)-kernelLogMemCap:]...)
+	}
+	return len(p), nil
+}
+
+func (m *memLogBuffer) String() string {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return string(m.buf)
+}
+
+func (m *memLogBuffer) Len() int {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return len(m.buf)
+}
+
+func (m *memLogBuffer) Since(offset int) string {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if offset < 0 || offset > len(m.buf) {
+		offset = 0
+	}
+	return string(m.buf[offset:])
+}
+
+func (m *memLogBuffer) Clear() {
+	m.mu.Lock()
+	m.buf = nil
+	m.mu.Unlock()
+}
+
+// kernelLogWriter 内核 stdout/stderr 去向：永远进内存；零日志关（诊断）
+// 时同时写文件。返回 writer 与需要关闭的文件（可为 nil）。
+func kernelLogWriter() (*os.File, error) {
+	kernelLogMem.Clear()
+	if zeroLogEnabled() {
+		os.Remove(filepath.Join(guardianDir(), "mihomo.log"))
+		return nil, nil
+	}
+	f, err := os.Create(filepath.Join(guardianDir(), "mihomo.log"))
+	if err != nil {
+		return nil, err
+	}
+	return f, nil
+}
+
+// clearLogsOnExit 退出清理：零日志模式删日志文件并清内存。
+func clearLogsOnExit() {
+	if zeroLogEnabled() {
+		os.Remove(filepath.Join(guardianDir(), "mihomo.log"))
+		kernelLogMem.Clear()
+	}
+}
+
+// ---------- 首次引导进度（第 x/5 步） ----------
+
+// firstGuideStep 纯判定：1 注册/导入 → 2 连接 WARP 验证 →
+// 3 自检国内+国外 → 4 开住宅看家宽出口 → 5 完成（重开不用重新注册）。
+func firstGuideStep(firstRun, warpOn, warpStarting, homeOn bool, sc selfCheckState) int {
+	switch {
+	case firstRun:
+		return 1
+	case homeOn:
+		return 5
+	case warpOn && sc.Done && sc.CNOK && sc.ForeignOK:
+		return 4
+	case warpOn:
+		return 3
+	default:
+		return 2
+	}
+}
+
+var firstGuideSteps = []string{
+	"注册或导入 WARP 账户（免费，不用邮箱）",
+	"连接 WARP 并自动真拨验证（看延迟和出口 IP）",
+	"自检国内站 + 国外站都通",
+	"拨住宅守护开关，看家宽出口 IP",
+	"完成：关掉重开不用重新注册，直接连接",
+}
+
+func firstGuideStatus() map[string]interface{} {
+	guardian.mu.Lock()
+	warpOn, warpStarting, homeOn, sc := guardian.warpOn, guardian.warpStarting, guardian.homeOn, guardian.selfCheck
+	guardian.mu.Unlock()
+	fr := isFirstRun()
+	step := firstGuideStep(fr, warpOn, warpStarting, homeOn, sc)
+	done := loadPrivacySetting().GuideDone
+	if step == 5 && !done {
+		s := loadPrivacySetting()
+		s.GuideDone = true
+		savePrivacySetting(s)
+		done = true
+	}
+	return map[string]interface{}{
+		"step": step, "total": 5, "steps": firstGuideSteps,
+		"show": fr || !done, "done": done,
+	}
+}
+
+// ---------- 导出文件名 ----------
+
+func sanitizeFileNamePart(s string) string {
+	s = strings.TrimSpace(s)
+	for _, c := range []string{"/", "\\", ":", "*", "?", "\"", "<", ">", "|", "\n", "\r", "\t"} {
+		s = strings.ReplaceAll(s, c, "-")
+	}
+	s = strings.Trim(s, ".-")
+	if s == "" {
+		s = "账户"
+	}
+	if r := []rune(s); len(r) > 40 {
+		s = string(r[:40])
+	}
+	return s
+}
+
+func exportFileName(accountName string, all bool, now time.Time) string {
+	date := now.Format("20060102")
+	if all {
+		return "住宅守护-WARP-全部账户-" + date + ".json"
+	}
+	return "住宅守护-WARP-" + sanitizeFileNamePart(accountName) + "-" + date + ".json"
+}
+
+func bugReportFileName(now time.Time) string {
+	return "住宅守护-BUG报告-" + now.Format("20060102-150405") + ".txt"
+}
+
+// ---------- BUG 报告（脱敏） ----------
+
+var (
+	reBearer   = regexp.MustCompile(`(?i)(authorization\s*[:=]\s*bearer\s+)[A-Za-z0-9._\-]+`)
+	reSecretKV = regexp.MustCompile(`(?i)("(?:private_?key|secret|token|password|uuid)"\s*:\s*")[^"]*(")`)
+	rePEM      = regexp.MustCompile(`(?s)-----BEGIN [^-]+-----.*?-----END [^-]+-----`)
+	reLongB64  = regexp.MustCompile(`[A-Za-z0-9+/]{60,}={0,2}`)
+	reURLCred  = regexp.MustCompile(`(?i)(https?://)[^/\s:@]+:[^/\s:@]+@`)
+	reSubQuery = regexp.MustCompile(`(?i)([?&](?:token|key|secret|uuid|password)=)[^&\s]+`)
+)
+
+// sanitizeForReport 脱敏：已知密钥/订阅/控制密钥逐字替换 + 通用模式兜底。
+// 报告绝不含密钥，这是给用户发给别人看的。
+func sanitizeForReport(text string) string {
+	secrets := []string{}
+	for _, e := range loadWarpAccounts().Accounts {
+		secrets = append(secrets, e.Account.PrivateKey, e.Account.PublicKey)
+	}
+	if s := loadGuardianSub(); s != "" {
+		secrets = append(secrets, s)
+	}
+	guardian.mu.Lock()
+	if guardian.ctrlSecret != "" {
+		secrets = append(secrets, guardian.ctrlSecret)
+	}
+	guardian.mu.Unlock()
+	for _, s := range secrets {
+		if len(s) >= 8 {
+			text = strings.ReplaceAll(text, s, "")
+		}
+	}
+	text = rePEM.ReplaceAllString(text, "")
+	text = reBearer.ReplaceAllString(text, "${1}")
+	text = reSecretKV.ReplaceAllString(text, "${1}${2}")
+	text = reURLCred.ReplaceAllString(text, "${1}@")
+	text = reSubQuery.ReplaceAllString(text, "${1}")
+	text = reLongB64.ReplaceAllString(text, "")
+	return text
+}
+
+func buildBugReport() string {
+	guardian.mu.Lock()
+	st := map[string]interface{}{
+		"warpOn": guardian.warpOn, "warpStarting": guardian.warpStarting,
+		"warpPhase": guardian.warpPhase, "warpPct": guardian.warpPct,
+		"warpFront": guardian.warpFront, "warpDelay": guardian.warpDelay,
+		"warpExitIP": guardian.warpExitIP, "warpError": guardian.warpError,
+		"homeOn": guardian.homeOn, "homeStarting": guardian.homeStarting,
+		"homePhase": guardian.homePhase, "homePct": guardian.homePct,
+		"currentHome": guardian.currentHome, "exitIP": guardian.exitIP,
+		"lastError": guardian.lastError, "kernelExit": guardian.kernelExit,
+		"frontCount": guardian.frontCount, "failovers": guardian.failovers,
+		"selfCheck": guardian.selfCheck, "warpResults": guardian.warpResults,
+		"homeRank": guardian.homeRank, "endpointRank": guardian.endpointRank,
+		"homeFallbackNote": guardian.homeFallbackNote,
+	}
+	guardian.mu.Unlock()
+	store := loadWarpAccounts()
+	curName, curTail := "", ""
+	if cur := store.current(); cur != nil {
+		curName, curTail = cur.Name, keyTail(cur.Account.PrivateKey)
+	}
+	var b strings.Builder
+	fmt.Fprintf(&b, "住宅守护 BUG 报告\n生成时间：%s\n版本：%s（%s/%s）\n", time.Now().Format("2006-01-02 15:04:05"), guardianVersionLabel, runtime.GOOS, runtime.GOARCH)
+	fmt.Fprintf(&b, "首次打开状态：%v；账户数：%d；当前账户：%s（密钥尾号 %s）\n", isFirstRun(), len(store.Accounts), curName, curTail)
+	fmt.Fprintf(&b, "接管模式：%s；分流模式：%s；零日志：%v；管理员：%v\n", currentTakeoverMode(), currentRouteMode(), zeroLogEnabled(), isAdmin())
+	fmt.Fprintf(&b, "MASQUE 注册状态：%s\n端点池：%s\n", getMasqueRegStatus(), getEndpointInfo())
+	if j, err := json.MarshalIndent(st, "", " "); err == nil {
+		fmt.Fprintf(&b, "\n--- 连接状态 ---\n%s\n", j)
+	}
+	fmt.Fprintf(&b, "\n--- 最近内核日志（脱敏）---\n%s\n", kernelLogTailFull())
+	b.WriteString("\n说明：本报告已脱敏，不含密钥/订阅链接。\n")
+	return sanitizeForReport(b.String())
+}
+
+// kernelLogTailFull 报告用日志尾（比面板多几行，仍脱敏后发出）
+func kernelLogTailFull() string {
+	text := kernelLogMem.String()
+	if strings.TrimSpace(text) == "" {
+		if b, err := os.ReadFile(filepath.Join(guardianDir(), "mihomo.log")); err == nil {
+			text = string(b)
+		}
+	}
+	if strings.TrimSpace(text) == "" {
+		return "（无日志）"
+	}
+	return tailLines(text, 60)
+}

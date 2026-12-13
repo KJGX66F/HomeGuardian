@@ -1,0 +1,513 @@
+<!DOCTYPE html>
+<html lang="zh-CN"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<link rel="icon" href="/favicon.ico">
+<title>家宽猎手</title>
+<style>
+body{font-family:system-ui,sans-serif;margin:16px;line-height:1.6;color:#222}
+button{padding:8px 14px;margin:4px;cursor:pointer}
+button:disabled{opacity:.55;cursor:wait}
+select,input{padding:6px;margin:4px}
+table{border-collapse:collapse;width:100%;font-size:14px}
+td,th{border:1px solid #ccc;padding:6px;text-align:left}
+#toast{position:fixed;bottom:20px;left:50%;transform:translateX(-50%);background:#333;color:#fff;padding:10px 18px;border-radius:8px;display:none;z-index:9;max-width:90%;text-align:center}
+#toast.err{background:#a00}
+.warn{background:#fff8e1;border:1px solid #e6c200;padding:10px;border-radius:8px}
+details{margin:12px 0}
+details summary{color:#d32f2f;font-weight:bold;cursor:pointer;background:#fdecea;border:1px solid #f5c6c0;border-radius:6px;padding:8px 12px}
+.copybtn{padding:2px 8px;margin:2px;font-size:12px}
+#zipUrl{color:#666;font-size:12px;word-break:break-all;margin:2px 4px}
+#cards{display:none}
+.keep-table{display:table;font-size:13px}
+.keep-table td,.keep-table th{white-space:nowrap}
+.keep-table td:nth-child(2){white-space:normal;min-width:150px}
+.table-wrap{overflow-x:auto}
+.node-card{border:1px solid #ccc;border-radius:8px;padding:10px 12px;margin:8px 0;font-size:14px;line-height:1.7}
+.node-card .t{font-weight:bold;font-size:15px}
+.node-card .row{display:flex;justify-content:space-between;gap:8px;flex-wrap:wrap}
+.node-card .ok{color:#2e7d32;font-weight:bold}
+@media (max-width:720px){
+  body{margin:12px}
+  table{display:none}
+  table.keep-table{display:table;font-size:13px}
+.keep-table td,.keep-table th{white-space:nowrap}
+.keep-table td:nth-child(2){white-space:normal;min-width:150px}
+  #cards{display:block}
+  button{min-height:44px;font-size:15px;padding:10px 16px}
+  .copybtn{min-height:44px;font-size:14px;padding:8px 14px}
+  select,input{font-size:15px;min-height:40px}
+  #status{font-size:14px}
+  #zipUrl{font-size:14px}
+  #toast{font-size:15px;max-width:94%}
+  label{display:inline-block;margin:6px 0}
+  #autoExit{min-height:24px;min-width:24px}
+}
+
+.guardian{border:none;background:linear-gradient(135deg,#0f2e1d,#14532d 55%,#166534);color:#ecfdf5;border-radius:20px;padding:24px;margin:14px 0;box-shadow:0 10px 30px rgba(20,83,45,.35)}
+.guardian h3{margin:0;font-size:20px}
+.guardian .sub{color:#bbf7d0;font-size:13px;margin:4px 0 14px}
+.g-row{display:flex;gap:10px;align-items:center;flex-wrap:wrap}
+.chip{border:1px solid rgba(255,255,255,.35);background:rgba(255,255,255,.08);color:#ecfdf5;border-radius:999px;padding:8px 16px;font-size:15px;cursor:pointer;margin:0}
+.chip.on{background:#22c55e;color:#052e16;border-color:#22c55e;font-weight:bold}
+#btnGuardianToggle{margin-left:auto;background:#22c55e;color:#052e16;box-shadow:0 4px 16px rgba(34,197,94,.45);color:#fff;border:none;border-radius:999px;padding:12px 34px;font-size:17px;font-weight:bold;cursor:pointer}
+#btnGuardianToggle.stop{background:#c62828}
+.g-stats{display:flex;gap:12px;margin-top:16px;flex-wrap:wrap}
+.g-stat{flex:1;min-width:140px;background:rgba(255,255,255,.08);border:1px solid rgba(255,255,255,.15);color:#ecfdf5;border-radius:12px;padding:10px 14px}
+.g-stat .k{color:#86efac;font-size:12px}
+.g-stat .v{font-size:17px;font-weight:bold;margin-top:2px;word-break:break-all}
+.g-dot{display:inline-block;width:10px;height:10px;border-radius:50%;background:#bbb;margin-right:6px}
+.g-dot.ok{background:#2e7d32}.g-dot.bad{background:#c62828}
+.guardian details{margin:14px 0 0}
+.guardian details summary{background:none;border:none;color:#86efac;font-size:14px;padding:4px 0}
+#guardianStatus{color:#bbf7d0;font-size:13px;margin:10px 0 0}
+</style></head><body>
+<h2>家宽猎手</h2>
+<p>免费家宽节点提取：自动筛 VPN Gate 疑似住宅节点，一键导出 .ovpn。</p>
+<p style="color:#666;font-size:13px;margin:4px 0">本工具开源免费，仅供学习测试，禁止商业使用（出售/收费部署/广告变现）。源码：<a href="https://github.com/KJGX66F/HomeIPHunter" target="_blank" rel="noopener">GitHub</a></p>
+<p><b>三步：</b>① 等列表刷新完、状态行「已握手」数稳定 ② 选国家，点「一键打包能连通的前 6 个」 ③ 按下面教程导入 usque-app（推荐，手机电脑都能用）。</p>
+<p>📺 <a href="https://www.youtube.com/watch?v=KiwIWhKgoAs" target="_blank" rel="noopener"><b>视频教程：家宽猎手使用教程（YouTube）</b></a>，跟着视频一步步来。</p>
+<div class="warn"><b>先看提醒：</b>VPN Gate 是志愿者免费节点，约四成握手失败、连上无流量很常见，连不上就换下一个；服务端保留约 2 周日志，没有断线保护（kill switch），<b>不要登银行、支付和重要账号</b>。Ping 是日本筑波测的，不是你家宽实测；「疑似住宅」只是主机名推断，不保证真家宽。</div>
+<p id="status">正在加载…</p>
+<div class="guardian">
+<h3>🛡️ 家宽守护 <span style="font-size:12px;color:#fde68a;font-weight:700">v15 兼容内核版</span></h3>
+<p class="sub">选国家，点开启就行：自动接管系统代理，断线自动接上备用；停止时自动恢复原代理。</p>
+<div class="g-row" id="gChips">
+<button class="chip on" data-cc="JP">🇯🇵 日本</button>
+<button class="chip" data-cc="US">🇺🇸 美国</button>
+<button class="chip" data-cc="KR">🇰🇷 韩国</button>
+<button class="chip" data-cc="GB">🇬🇧 英国</button>
+<button class="chip" data-cc="DE">🇩🇪 德国</button>
+<button id="btnGuardianToggle">开启守护</button>
+</div>
+<div class="g-stats">
+<div class="g-stat"><div class="k">状态</div><div class="v" id="gState"><span class="g-dot"></span>未开启</div></div>
+<div class="g-stat"><div class="k">出口 IP</div><div class="v" id="gIP">—</div></div>
+<div class="g-stat"><div class="k">预热备用</div><div class="v" id="gBackup">—</div></div>
+<div class="g-stat"><div class="k">今日自动接上</div><div class="v" id="gFail">—</div></div>
+</div>
+<p id="guardianStatus">点开启就行：默认走 WARP MASQUE 前置；觉得慢可在高级设置填订阅或开本地VPN加速。</p>
+<details><summary>高级设置</summary>
+<p style="margin:8px 0;color:#555;font-size:13px">MASQUE 端点：
+<label><input type="radio" name="gEpMode" value="v4" checked> IPv4 订阅（默认）</label>
+<label><input type="radio" name="gEpMode" value="v6"> IPv6 订阅</label>
+<label><input type="radio" name="gEpMode" value="manual"> 手动添加</label>
+<textarea id="gEpSubs" rows="2" placeholder="自定义端点订阅链接，每行一个（txt 格式 IP:端口），开启时自动拉取合并" style="width:min(520px,90%);display:block;margin-top:6px"></textarea>
+<textarea id="gEpManual" rows="3" placeholder="手动端点，每行一个 IP:端口，如 162.159.198.2:443" style="width:min(520px,90%);display:block;margin-top:6px"></textarea></p>
+<p style="margin:8px 0"><label title="锁死一条 IP，断线不自动换，适合注册账号"><input id="gPinned" type="checkbox"> 钉死模式（不自动换 IP，注册账号用）</label></p>
+<p style="margin:8px 0">
+<input id="gSub" type="password" placeholder="自己的机场订阅链接（Clash 格式，可选；填了优先用）" style="width:min(520px,90%)">
+</p>
+<p style="margin:8px 0;color:#555;font-size:13px">没有节点链接的免费 VPN：先在它软件里开启代理，再填它的本地代理端口（Clash 一般 7890，v2rayN 一般 10808；留空自动探测常见端口）
+<input id="gLocalPort" type="number" placeholder="本地代理端口（可选）" style="width:180px">
+<button id="btnGuardianSub">保存订阅</button>
+<button id="btnGuardianSubEye" title="显示/隐藏">👁</button>
+</p>
+</details>
+</div>
+<div>
+<label>国家 <select id="cc"><option value="">全部（每国保底）</option><option>JP</option><option>US</option><option>KR</option><option>TW</option><option>SG</option><option>AU</option><option>CA</option><option>GB</option><option>DE</option><option>FR</option><option>NL</option></select></label>
+<label>协议 <select id="proto"><option value="">全部</option><option value="tcp">TCP</option><option value="udp">UDP</option></select></label>
+<label>数量 <input id="limit" type="number" value="30" min="1" max="200" style="width:70px"></label>
+<label><input id="resi" type="checkbox" checked> 只看疑似住宅</label>
+<button id="btnFilter">筛选</button>
+<button id="btnRefresh">获取列表</button>
+<button id="btnZip">一键打包能连通的前 6 个</button>
+<button id="btnClear">清除列表</button>
+<button id="btnExit">退出后台</button>
+<label title="打开后关掉这个页面，后台约 90 秒后自动退出；刷新页面不会误退"><input id="autoExit" type="checkbox"> 关闭页面自动退出后台</label>
+<p id="zipUrl"></p>
+</div>
+<table><thead><tr><th>#</th><th>国家</th><th>节点 / IP</th><th>运营商</th><th>Ping*</th><th>在线</th><th>运行天数</th><th>协议</th><th>连通</th><th>下载</th></tr></thead><tbody id="rows"></tbody></table>
+<div id="cards"></div>
+<p>* Ping 为筑波测值。「已握手」只是 OpenVPN 协议层活着（收到服务端 Hard Reset 响应），不等于能转发流量；「未测出」可能是服务端要 tls-auth 静默丢弃探针，不要当死节点；最终以导入实测为准。列表按连通优先排序：已握手在前，端口通未握手/未测出其次，测不通靠后；状态行已握手数还在涨时，等几秒再点筛选或打包。</p>
+<details><summary>导入教程（点开看）</summary>
+<p>📺 先看视频教程：<a href="https://www.youtube.com/watch?v=KiwIWhKgoAs" target="_blank" rel="noopener">https://www.youtube.com/watch?v=KiwIWhKgoAs</a></p>
+<h4>路线 A：usque-app 链式代理（推荐，Windows + 安卓）</h4>
+<p>下载 usque-app：<a href="https://github.com/GeorgeXie2333/usque-app/releases" target="_blank" rel="noopener">GitHub 发布页</a>（Windows 下 windows-x64 的 exe，安卓下 APK；日常用正式版，测端点订阅可用 beta）。手机和电脑都走这条：先连 WARP，再链式出口到家宽节点，国内也能用。</p>
+<ol><li>先关链式代理，确认 WARP 本身能打开普通网站（手机端同样先确认 WARP 能连上）。</li><li>链式代理 → OpenVPN → 导入文件，选下载的 .ovpn（优先非 .orig 版；zip 先解压）。</li><li>打开启用开关 → 应用，等显示已连接。</li><li>查出口 IP 变没变，再测普通站和 AI 站；30 秒不通就换下一个。</li></ol>
+<h4>路线 B：手机/电脑 OpenVPN Connect（国内不建议使用）</h4>
+<div class="warn"><b>国内不建议使用：</b>OpenVPN Connect 是直连，国内基本连不上，关掉前置代理就不能用。仅适合海外网络，或你已经有能用的前置代理时再走这条；国内日常请用上面的路线 A（usque-app）。</div>
+<p>下载 OpenVPN Connect：<a href="http://openvpn.net/client/" target="_blank" rel="noopener">官网下载页</a>（Windows 在官网下；安卓/iOS 在应用商店搜 OpenVPN Connect）。</p>
+<ol><li>安装官方 OpenVPN Connect，把 .ovpn 传到设备后在 App 里导入配置文件。</li><li>提示账号时填 vpn / vpn。</li><li>点连接并允许 VPN 权限，等 Connected。</li><li>同样查出口 IP、测普通站和 AI 站；不通就断开换下一个。手机一次只能开一个 VPN，其他代理 App 先关。</li></ol>
+<p>手机上下载文件难找时：每行「复制链接」可复制下载 URL，上方「打包链接」原文也可长按复制，粘贴到浏览器打开即可下载（安卓版下载会存到「下载/HomeIPHunter」目录并提示路径）；也可把链接粘贴到支持 URL 导入的客户端。</p>
+<p>「关闭页面自动退出后台」开关：打开后关掉这个页面，后台约 90 秒后自动退出（刷新页面会恢复心跳，不会误退）；默认关闭，关页面后台照常运行。</p>
+<p>判定标准：显示已连接不算通，必须出口 IP 变了 + 普通站能开。连上无流量直接换节点，不要死磕同一台。</p>
+</details>
+
+<details><summary>更多家宽资源（freesub-v2 家宽专区 + 住宅代理试用通道）</summary>
+<h4>freesub-v2 家宽专区（免费订阅，量少但筛得严）</h4>
+<p>免费节点池里按真实出口 IP 筛出的家宽节点，已合并 freesub-v2 与 cncabc/freesub 两个池子（表格「来源」列标注），Clash / v2rayN / sing-box 订阅现成，国内用 jsdelivr 链接直连。量很少（通常个位数），当补充用，别当主力。项目：<a href="https://github.com/cheshi888/freesub-v2" target="_blank" rel="noopener">github.com/cheshi888/freesub-v2</a></p>
+<ul>
+<li>家宽 Clash 订阅：https://cdn.jsdelivr.net/gh/cheshi888/freesub-v2@main/output/residential-clash.yaml</li>
+<li>家宽 v2rayN 订阅：https://cdn.jsdelivr.net/gh/cheshi888/freesub-v2@main/output/residential.txt</li>
+<li>家宽 sing-box 订阅：https://cdn.jsdelivr.net/gh/cheshi888/freesub-v2@main/output/residential-singbox.json</li>
+<li>疑似家宽（弱判定，可能混小型机房）：https://cdn.jsdelivr.net/gh/cheshi888/freesub-v2@main/output/residential-suspected.txt</li>
+</ul>
+<p><button id="btnFreeSub">加载 freesub-v2 家宽节点列表</button> <span id="freeSubStatus"></span></p>
+<div id="freeSubList"></div>
+<h4>SOLProxy 免费住宅 HTTP 代理（量大，但安全等级低）</h4>
+<p>每分钟测活的免费住宅 IP 列表（通常 200+ 个），格式 ip:port，填到浏览器/软件的 HTTP 代理里用。<b>警告：这是开放代理，多半是别人没关好的设备，运营者能看到流量——只能测速、查资料，绝不能登录任何账号。</b>项目：<a href="https://github.com/solproxy/sol-free-proxy-list" target="_blank" rel="noopener">github.com/solproxy/sol-free-proxy-list</a></p>
+<p><button id="btnSol">加载 SOLProxy 住宅代理列表</button> <span id="solStatus"></span></p>
+<div id="solList"></div>
+<h4>付费住宅代理试用通道（真家宽，额度小）</h4>
+<p>免费节点不够用时，这几家有免费/低价试用。试用额度都很小，只够测能不能用；注册前看清条款，留意绑卡和自动续费，不用就取消。</p>
+<ul>
+<li><b>Astro</b>（astroproxy.com）：新用户 100MB 住宅/移动代理免费流量，优惠码 WELCOME，不用绑卡，需验证邮箱+手机号，端口有效期 1 个月。</li>
+<li><b>TrueProxies</b>（trueproxies.com）：注册验证邮箱后 1 小时免费试用（10Mbps 不限流量），不用绑卡，结束不自动扣费。</li>
+<li><b>Decodo</b>（decodo.com，原 Smartproxy）：3 天 100MB 住宅代理免费试用，需银行卡验证（不预扣），留意到期转付费。</li>
+<li><b>Webshare</b>（webshare.io）：注册送 10 个免费代理不用绑卡，但主要是机房 IP，不是真家宽，只适合练手。</li>
+<li><b>DataImpulse</b>（dataimpulse.com）：没有免费试用，$5/5GB 入门包永不过期、无需企业验证，算低价测试通道，不是免费。</li>
+</ul>
+<p>提醒：以上为第三方服务，本工具与它们无合作关系，价格和试用政策以官网为准；住宅代理同样不要登银行、支付等重要账号。</p>
+</details>
+<div id="toast"></div>
+<script>
+var exitArmed = false;
+var toastTimer = null;
+function toast(msg, ms, isErr){
+  var t=document.getElementById('toast');
+  if(toastTimer){ clearTimeout(toastTimer); toastTimer=null; }
+  t.textContent=msg;
+  t.className = isErr ? 'err' : '';
+  t.style.display='block';
+  if(ms===undefined) ms=3000;
+  if(ms>0){ toastTimer=setTimeout(function(){ t.style.display='none'; toastTimer=null; }, ms); }
+}
+function toastHold(msg){ toast(msg, 0, false); }
+// copyText 复制文本到剪贴板：优先 Clipboard API，安卓 WebView 不支持时回退临时 textarea。
+function copyText(text){
+  function fallback(){
+    var ta=document.createElement('textarea');
+    ta.value=text;
+    ta.style.position='fixed'; ta.style.opacity='0';
+    document.body.appendChild(ta);
+    ta.focus(); ta.select();
+    var ok=false;
+    try{ ok=document.execCommand('copy'); }catch(e){ ok=false; }
+    ta.remove();
+    toast(ok ? '链接已复制' : '复制失败，请长按下方链接手动复制', 3000, !ok);
+  }
+  if(navigator.clipboard && navigator.clipboard.writeText){
+    navigator.clipboard.writeText(text).then(function(){ toast('链接已复制', 3000); }).catch(fallback);
+  } else { fallback(); }
+}
+function zipUrl(){
+  var cc=document.getElementById('cc').value, proto=document.getElementById('proto').value;
+  return location.origin+'/api/zip?topN=6&cc='+encodeURIComponent(cc)+'&proto='+encodeURIComponent(proto)+'&residential=1';
+}
+function updateZipUrl(){
+  var el=document.getElementById('zipUrl');
+  if(el) el.textContent='打包链接：'+zipUrl();
+}
+// shortErr 把过长的错误原文截成「源名开头…原因尾巴」，状态行红字用；toast 只用短句不用它。
+function shortErr(s){
+  s=String(s==null?'':s);
+  if(s.length<=180) return s;
+  return s.slice(0,70)+'…'+s.slice(-100);
+}
+function setBusy(btn, busy, busyText){
+  if(!btn.dataset.origText) btn.dataset.origText = btn.textContent;
+  btn.disabled = busy;
+  btn.textContent = busy ? busyText : btn.dataset.origText;
+}
+function refreshBtnName(total){ return total>0 ? '重新拉取列表' : '获取列表'; }
+function syncRefreshBtn(total){
+  var b=document.getElementById('btnRefresh');
+  var name=refreshBtnName(total);
+  b.dataset.origText=name;
+  if(!b.disabled) b.textContent=name;
+}
+function esc(s){ return String(s==null?'':s).replace(/[&<>"']/g,function(c){return {'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c];}); }
+function reachText(r){ return {'handshake-ok':'已握手','tcp-ok':'端口通未握手','no-response':'未测出','tcp-fail':'测不通','udp-untested':'未测','no-config':'无配置','untested':'未测'}[r]||r; }
+function ageText(sec){ sec=sec||0; if(sec<60) return sec+'秒'; if(sec<3600) return Math.floor(sec/60)+'分钟'; return (sec/3600).toFixed(1)+'小时'; }
+// updateCountries 按当前池子动态生成国家下拉框（带疑似住宅数量），保留已选国家。
+function updateCountries(countries){
+  if(!countries || !countries.length) return;
+  var sel=document.getElementById('cc');
+  var cur=sel.value;
+  var html='<option value="">全部（每国保底）</option>';
+  countries.forEach(function(c){
+    html += '<option value="'+esc(c.cc)+'">'+esc(c.cc)+' '+esc(c.name)+'（疑似住宅 '+c.residential+'）</option>';
+  });
+  sel.innerHTML=html;
+  sel.value=cur;
+  if(sel.value!==cur) sel.value='';
+}
+function loadNodes(){
+  var cc=document.getElementById('cc').value, proto=document.getElementById('proto').value;
+  var limit=document.getElementById('limit').value||30, resi=document.getElementById('resi').checked?'1':'';
+  var q='/api/nodes?cc='+encodeURIComponent(cc)+'&proto='+encodeURIComponent(proto)+'&limit='+encodeURIComponent(limit)+'&residential='+resi;
+  return fetch(q).then(function(r){return r.json();}).then(function(d){
+    updateCountries(d.countries);
+    syncRefreshBtn(d.total);
+    var btnName=refreshBtnName(d.total);
+    var stHtml;
+    if(d.total===0 && !d.error){
+      stHtml='<b>正在获取列表…</b>（首次打开会自动拉取，稍等几秒；一直没出来就先开代理再点「获取列表」）。';
+    } else {
+      stHtml='共 '+d.total+' 个节点（带配置 '+(d.hasConfig||0)+' 个，已握手 '+(d.handshakeOk||0)+' 个，来源：'+esc(d.source)+(d.fromCache?'，缓存数据':'')+'，更新于 '+esc(d.updatedAt)+'，数据年龄 '+ageText(d.cacheAgeSec)+'）。当前显示 '+d.nodes.length+' 个（连通优先排序）。';
+    }
+    if(d.dns){
+      stHtml += '<br><span style="color:#666;font-size:12px">'+esc(d.dns)+'</span>';
+    }
+    if(d.total>0 && (d.cacheAgeSec||0)>1800){
+      stHtml += '<br><span style="color:#b58900"><b>数据较旧，点「'+btnName+'」刷新</b></span>';
+    }
+    if(d.total===0 || d.error){
+      if(d.error){
+        stHtml += '<br><span style="color:#c00"><b>拉源失败：'+esc(shortErr(d.error))+'</b></span>';
+      }
+      if(d.total===0){
+        stHtml += '<br>还没有列表，点「获取列表」拉取（需开代理）。';
+      }
+      stHtml += '<br>拉源失败时先开你平时用的代理再点「'+btnName+'」；也可以设环境变量 FVG_PROXY=http://127.0.0.1:你的代理端口 后重启程序再刷新。'+(d.total>0?'当前显示的是缓存数据，可先用，刷新成功会自动替换。':'');
+    }
+    document.getElementById('status').innerHTML=stHtml;
+    var html='';
+    var cardsHtml='';
+    d.nodes.forEach(function(n){
+      var dl = n.hasConfig ? '<a href="/api/ovpn?id='+n.id+'">下载 .ovpn</a> · <a href="/api/ovpn?id='+n.id+'&orig=1">原版</a> <button class="copybtn" data-copy="'+esc(location.origin+'/api/ovpn?id='+n.id)+'">复制链接</button>' : '—';
+      html += '<tr><td>'+n.id+'</td><td>'+esc(n.country)+'</td><td>'+esc(n.host)+'<br>'+esc(n.ip)+'</td><td>'+esc(n.operator)+'</td><td>'+n.ping+'ms</td><td>'+n.sessions+'</td><td>'+n.uptimeDays.toFixed(1)+'</td><td>'+esc(n.proto)+':'+n.port+'</td><td>'+esc(reachText(n.reach))+'</td><td>'+dl+'</td></tr>';
+      cardsHtml += '<div class="node-card"><div class="t">#'+n.id+' '+esc(n.country)+' · '+esc(n.host)+'</div><div class="row"><span>'+esc(n.ip)+'</span><span>'+esc(n.operator)+'</span></div><div class="row"><span>Ping '+n.ping+'ms</span><span>在线 '+n.sessions+'</span><span>运行 '+n.uptimeDays.toFixed(1)+' 天</span></div><div class="row"><span>'+esc(n.proto)+':'+n.port+'</span><span class="'+(n.reach==='handshake-ok'?'ok':'')+'">'+esc(reachText(n.reach))+'</span></div><div>'+dl+'</div></div>';
+    });
+    document.getElementById('rows').innerHTML = html || '<tr><td colspan="10">没有符合条件的节点，换个筛选试试。</td></tr>';
+    document.getElementById('cards').innerHTML = cardsHtml || '<div class="node-card">没有符合条件的节点，换个筛选试试。</div>';
+    return d;
+  });
+}
+function autoLoad(){ loadNodes().catch(function(e){ toast('加载失败，先开代理再点「'+refreshBtnName(0)+'」', 5000, true); }); }
+var btnFilter=document.getElementById('btnFilter');
+var btnRefresh=document.getElementById('btnRefresh');
+var btnZip=document.getElementById('btnZip');
+btnFilter.onclick = function(){
+  if(btnFilter.disabled) return;
+  setBusy(btnFilter, true, '筛选中…');
+  toastHold('正在筛选…');
+  loadNodes().then(function(d){
+    setBusy(btnFilter, false);
+    toast('筛选完成，显示 '+d.nodes.length+' 个', 3000);
+  }).catch(function(e){
+    setBusy(btnFilter, false);
+    toast('筛选失败，请重试', 5000, true);
+  });
+};
+btnRefresh.onclick = function(){
+  if(btnRefresh.disabled) return;
+  setBusy(btnRefresh, true, '正在拉取…');
+  toastHold('正在拉取列表，请稍等…');
+  fetch('/api/refresh',{method:'POST'}).then(function(r){return r.json();}).then(function(d){
+    if(!d.ok){
+      setBusy(btnRefresh, false);
+      toast('拉取失败：网络/DNS 不通，先开代理再点「'+refreshBtnName(d.total)+'」'+((d.total||0)>0?'（可先用缓存数据）':''), 5000, true);
+      autoLoad();
+      return;
+    }
+    return loadNodes().then(function(nd){
+      setBusy(btnRefresh, false);
+      toast('拉取完成：共 '+nd.total+' 个，已握手 '+(nd.handshakeOk||0)+' 个（来源 '+nd.source+'）', 5000);
+      setTimeout(autoLoad,6000);
+    });
+  }).catch(function(e){
+    setBusy(btnRefresh, false);
+    toast('拉取失败：网络/DNS 不通，先开代理再点「'+refreshBtnName(0)+'」', 5000, true);
+  });
+};
+btnZip.onclick = function(){
+  if(btnZip.disabled) return;
+  var cc=document.getElementById('cc').value, proto=document.getElementById('proto').value;
+  setBusy(btnZip, true, '打包中…');
+  toastHold('正在打包，请稍等…');
+  fetch('/api/status').then(function(r){return r.json();}).then(function(d){
+    if(!d.hasConfig){
+      setBusy(btnZip, false);
+      toast(d.error ? '拉源失败：网络/DNS 不通，先开代理再点「'+refreshBtnName(d.total)+'」' : '还没有带配置的节点，请先点「'+refreshBtnName(d.total)+'」等刷新完成', 5000, true);
+      return null;
+    }
+    var url='/api/zip?topN=6&cc='+encodeURIComponent(cc)+'&proto='+encodeURIComponent(proto)+'&residential=1';
+    // 用普通链接触发下载（不用 blob）：安卓 WebView 的 DownloadListener 才能拦截落盘到「下载/HomeIPHunter」，
+    // 桌面浏览器收到附件响应也不会跳页，toast 仍可见。
+    var a=document.createElement('a');
+    a.href=url;
+    a.download='HomeIPHunter-ovpn.zip';
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    setBusy(btnZip, false);
+    toast('打包完成，开始下载（共 6 个节点）', 5000);
+    return null;
+  }).catch(function(e){
+    setBusy(btnZip, false);
+    toast('打包失败，请重试', 5000, true);
+  });
+};
+var clearArmed = false;
+document.getElementById('btnClear').onclick = function(){
+  var b = this;
+  if(!clearArmed){
+    clearArmed = true;
+    b.textContent = '再点一次确认清除';
+    toast('再点一次「确认清除」会清空列表和缓存', 3000);
+    setTimeout(function(){ clearArmed = false; b.textContent = '清除列表'; }, 5000);
+    return;
+  }
+  clearArmed = false;
+  b.textContent = '清除列表';
+  setBusy(b, true, '清除中…');
+  fetch('/api/clear',{method:'POST'}).then(function(r){return r.json();}).then(function(d){
+    setBusy(b, false);
+    if(d.ok){
+      toast('列表已清除', 3000);
+      autoLoad();
+    } else {
+      toast('清除失败，请重试', 5000, true);
+    }
+  }).catch(function(e){
+    setBusy(b, false);
+    toast('清除失败，请重试', 5000, true);
+  });
+};
+// 关闭页面自动退出：开关存 localStorage；打开时每 2 秒发心跳，服务端约 90 秒没心跳就退出。
+// 刷新页面时新页面会恢复心跳，不会误退；关掉页面/浏览器后心跳停止，后台自动退出。
+var hbTimer = null;
+function sendHeartbeat(on){
+  fetch('/api/heartbeat?autoExit='+(on?'1':'0'),{method:'POST'}).catch(function(){});
+}
+function setAutoExit(on){
+  try{ localStorage.setItem('fvgAutoExit', on ? '1' : '0'); }catch(e){}
+  if(hbTimer){ clearInterval(hbTimer); hbTimer = null; }
+  sendHeartbeat(on);
+  if(on){ hbTimer = setInterval(function(){ sendHeartbeat(true); }, 2000); }
+}
+var autoExitBox = document.getElementById('autoExit');
+try{ autoExitBox.checked = localStorage.getItem('fvgAutoExit') === '1'; }catch(e){}
+autoExitBox.addEventListener('change', function(){
+  setAutoExit(autoExitBox.checked);
+  toast(autoExitBox.checked ? '已开启：关掉页面约 90 秒后后台自动退出（刷新不误退）' : '已关闭：关页面后台照常运行', 3000);
+});
+if(autoExitBox.checked) setAutoExit(true);
+document.getElementById('rows').addEventListener('click', function(ev){
+  var b = ev.target && ev.target.closest ? ev.target.closest('[data-copy]') : null;
+  if(b) copyText(b.getAttribute('data-copy'));
+});
+document.getElementById('cards').addEventListener('click', function(ev){
+  var b = ev.target && ev.target.closest ? ev.target.closest('[data-copy]') : null;
+  if(b) copyText(b.getAttribute('data-copy'));
+});
+document.getElementById('cc').addEventListener('change', updateZipUrl);
+document.getElementById('proto').addEventListener('change', updateZipUrl);
+updateZipUrl();
+document.getElementById('btnExit').onclick = function(){
+  if(!exitArmed){ exitArmed=true; this.textContent='再点一次确认退出'; toast('再点一次「确认退出」才会关后台', 3000); return; }
+  fetch('/api/exit',{method:'POST'}).then(function(){ document.body.innerHTML='<h3>后台已退出</h3><p>需要时重新双击程序即可。</p>'; });
+};
+autoLoad();
+setTimeout(autoLoad,8000);
+
+var btnFreeSub=document.getElementById('btnFreeSub');
+if(btnFreeSub){ btnFreeSub.onclick=function(){
+  var st=document.getElementById('freeSubStatus'), box=document.getElementById('freeSubList');
+  st.textContent='正在加载…';
+  fetch('/api/freesub').then(function(r){return r.json();}).then(function(d){
+    if(d.error){ st.textContent='加载失败：'+d.error; return; }
+    st.textContent='共 '+d.total+' 个（严格家宽在前，疑似家宽标注）';
+    box.innerHTML='';
+    var wrap=document.createElement('div'); wrap.className='table-wrap';
+    var table=document.createElement('table'); table.className='keep-table';
+    table.innerHTML='<colgroup><col style="width:36px"><col style="width:190px"><col style="width:64px"><col style="width:170px"><col style="width:64px"><col style="width:110px"><col style="width:110px"></colgroup><tr><th>#</th><th>节点名称</th><th>协议</th><th>服务器</th><th>类型</th><th>来源</th><th>操作</th></tr>';
+    (d.nodes||[]).forEach(function(n,i){
+      var tr=document.createElement('tr');
+      [String(i+1), n.name, n.protocol, n.server||'-', n.suspect?'疑似家宽':'家宽', n.source||'-'].forEach(function(v){
+        var td=document.createElement('td'); td.textContent=v; tr.appendChild(td);
+      });
+      var td=document.createElement('td');
+      var btn=document.createElement('button');
+      btn.textContent='复制节点链接';
+      btn.onclick=function(){ copyText(n.link); };
+      td.appendChild(btn); tr.appendChild(td);
+      table.appendChild(tr);
+    });
+    wrap.appendChild(table); box.appendChild(wrap);
+  }).catch(function(e){ st.textContent='加载失败：'+e; });
+}; }
+
+var btnSol=document.getElementById('btnSol');
+if(btnSol){ btnSol.onclick=function(){
+  var st=document.getElementById('solStatus'), box=document.getElementById('solList');
+  st.textContent='正在加载…';
+  fetch('/api/solproxy').then(function(r){return r.json();}).then(function(d){
+    if(d.error){ st.textContent='加载失败：'+d.error; return; }
+    st.textContent='共 '+d.total+' 个（按速度排序，每列 35 个；框右下角可拖动缩放）';
+    box.innerHTML='';
+    var grid=document.createElement('div');
+    grid.style.cssText='display:grid;grid-auto-flow:column;grid-template-rows:repeat(35,auto);grid-auto-columns:248px;gap:0;overflow:auto;resize:both;width:100%;height:620px;max-width:100%;border:1px solid #999;box-sizing:border-box;background:#fff;';
+    (d.proxies||[]).forEach(function(px,i){
+      var cell=document.createElement('div');
+      cell.style.cssText='white-space:nowrap;font-size:12.5px;font-family:Consolas,monospace;border-right:1px solid #ddd;border-bottom:1px solid #ddd;padding:3px 6px;display:flex;justify-content:space-between;align-items:center;box-sizing:border-box;overflow:hidden;min-width:0;';
+      var label=document.createElement('span');
+      label.textContent=(i+1)+'. '+px+' ';
+      var btn=document.createElement('button');
+      btn.textContent='复制';
+      btn.style.cssText='font-size:12px;padding:0 6px;';
+      btn.onclick=function(){ copyText(px); };
+      cell.appendChild(label); cell.appendChild(btn);
+      grid.appendChild(cell);
+    });
+    box.appendChild(grid);
+  }).catch(function(e){ st.textContent='加载失败：'+e; });
+}; }
+var gCC='JP', gRunning=false, gStarting=false;
+document.querySelectorAll('#gChips .chip').forEach(function(c){
+  c.onclick=function(){
+    document.querySelectorAll('#gChips .chip').forEach(function(x){x.classList.remove('on');});
+    c.classList.add('on'); gCC=c.dataset.cc;
+  };
+});
+function guardianPoll(){
+  fetch('/api/guardian/status').then(function(r){return r.json();}).then(function(d){
+    gRunning=!!d.running;
+    gStarting=!!d.starting;
+    if(gRunning) gStarting=false;
+    var btn=document.getElementById('btnGuardianToggle');
+    btn.disabled=gStarting;
+    btn.textContent=gStarting?'开启中…':(gRunning?'停止守护':'开启守护');
+    btn.classList.toggle('stop',gRunning);
+    var st=document.getElementById('gState');
+    if(!gRunning){
+      st.innerHTML='<span class="g-dot"></span>未开启';
+      document.getElementById('gIP').textContent='—';
+      document.getElementById('gBackup').textContent='—';
+      document.getElementById('gFail').textContent='—';
+      document.getElementById('guardianStatus').textContent=d.lastError?('上次错误：'+d.lastError):'点开启就行：默认走 WARP MASQUE 前置；觉得慢可在高级设置填订阅或开本地VPN加速。';
+      return;
+    }
+    st.innerHTML='<span class="g-dot '+(d.lastProbeOK?'ok':'bad')+'"></span>'+(d.phase?'连接中…':(d.lastProbeOK?'已连接':'连接异常'));
+    document.getElementById('gIP').textContent=d.currentIP||'检测中…';
+    document.getElementById('gBackup').textContent=d.backupCount+' 条';
+    document.getElementById('gFail').textContent=d.failovers+' 次';
+    document.getElementById('guardianStatus').textContent=(d.phase?d.phase+'｜':'')+'当前家宽：'+d.currentHome+'｜前置：'+d.frontSourceLabel+'（'+d.frontCount+' 条）'+(d.pinned?'｜钉死模式':'')+(d.lastError?('｜'+d.lastError):'');
+  }).catch(function(){});
+}
+document.getElementById('btnGuardianToggle').onclick=function(){
+  if(gRunning){
+    fetch('/api/guardian/stop',{method:'POST'}).then(function(){ setTimeout(guardianPoll,500); });
+    return;
+  }
+  if(gStarting) return;
+  gStarting=true;
+  document.getElementById('btnGuardianToggle').disabled=true;
+  document.getElementById('btnGuardianToggle').textContent='开启中…';
+  var pinned=document.getElementById('gPinned').checked?'1':'0';
+  document.getElementById('gState').innerHTML='<span class="g-dot"></span>开启中…';
+  document.getElementById('guardianStatus').textContent='正在拉前置池、选家宽、启动内核，首次还要下内核，稍等…';
+  fetch('/api/guardian/start?cc='+gCC+'&pinned='+pinned,{method:'POST'}).then(function(){ setTimeout(guardianPoll,1500); }).catch(function(){ gStarting=false; guardianPoll(); });
+};
+document.getElementById('btnGuardianSub').onclick=function(){
+  var v=document.getElementById('gSub').value.trim();
+  fetch('/api/guardian/subscription',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({url:v,localPort:document.getElementById('gLocalPort').value.trim(),endpointMode:(document.querySelector('input[name=gEpMode]:checked')||{}).value||'v4',endpointText:document.getElementById('gEpManual').value,endpointSubs:document.getElementById('gEpSubs').value})})
+    .then(function(r){return r.json();}).then(function(d){ toast(d.hasSubscription?'订阅已保存（只存本机），开启守护时优先用它':'订阅已清空，将使用本地VPN代理',3000); });
+};
+document.getElementById('btnGuardianSubEye').onclick=function(){
+  var i=document.getElementById('gSub'); i.type=(i.type==='password'?'text':'password');
+};
+guardianPoll(); setInterval(guardianPoll,2000);
+</script></body></html>

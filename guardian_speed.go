@@ -1,0 +1,291 @@
+package main
+
+// v22 加速：端点并行竞速选延迟最低（不再分批等超时、第一个通就用——
+// 真机曾选到 3050ms 端点发消息都发不了）。自动模式 IPv4+IPv6 一起测，
+// IPv6 全量进池；记住上次最快端点下次优先秒连；连上后定期复测，
+// 发现明显更快的不断链切换。MTU 保持 1280（MASQUE 安全值，调大易分片
+// 反而更慢）；DNS 加 prefer-h3，解析走 H3 少一次握手。
+
+import (
+	"encoding/json"
+	"fmt"
+	"os"
+	"path/filepath"
+	"sort"
+	"strings"
+	"sync"
+	"time"
+)
+
+// endpointFamily 从端点名判断 IPv4/IPv6
+func endpointFamily(name string) string {
+	if strings.Contains(name, "[") || strings.Contains(name, "IPv6") {
+		return "v6"
+	}
+	return "v4"
+}
+
+func normalizeIPPref(p string) string {
+	switch strings.ToLower(strings.TrimSpace(p)) {
+	case "v4", "ipv4":
+		return "v4"
+	case "v6", "ipv6":
+		return "v6"
+	default:
+		return "auto"
+	}
+}
+
+// candidatePriority 自动模式排序权重：手动/上次最快最前，其次 IPv6
+// （真机 IPv4 优选全超时、IPv6 能通），投稿中继与官方兜底靠后。
+func candidatePriority(name, manual, lastGood string) int {
+	switch {
+	case manual != "" && name == manual:
+		return 0
+	case lastGood != "" && name == lastGood:
+		return 1
+	case strings.Contains(name, "官方兜底"):
+		return 90
+	case strings.Contains(name, "投稿中继"):
+		return 80
+	case endpointFamily(name) == "v6":
+		return 10
+	case strings.Contains(name, "优选"):
+		return 20
+	default:
+		return 40
+	}
+}
+
+// planWarpCandidates 按 IPv4/IPv6 偏好筛端点，H3 全量竞速、H2 兜底前 12。
+func planWarpCandidates(names []string, pref, manual, lastGood string) (h3, h2 []string) {
+	pref = normalizeIPPref(pref)
+	for _, n := range names {
+		if pref != "auto" && endpointFamily(n) != pref {
+			continue
+		}
+		if strings.Contains(n, "·H2 ") {
+			h2 = append(h2, n)
+		} else {
+			h3 = append(h3, n)
+		}
+	}
+	sort.SliceStable(h3, func(i, j int) bool {
+		return candidatePriority(h3[i], manual, lastGood) < candidatePriority(h3[j], manual, lastGood)
+	})
+	sort.SliceStable(h2, func(i, j int) bool {
+		return candidatePriority(h2[i], manual, lastGood) < candidatePriority(h2[j], manual, lastGood)
+	})
+	if len(h3) > 48 {
+		h3 = h3[:48]
+	}
+	if len(h2) > 12 {
+		h2 = h2[:12]
+	}
+	return h3, h2
+}
+
+type delayTestFunc func(name string) (int, error)
+
+// raceDelay 多端点并行竞速：全部同时拨（并发上限 16），第一个成功后
+// 只再等一个短窗口收集更快的，窗口到就选延迟最低的——死端点的超时
+// 不再拖住连接。没一个成功才等全部结束。返回活着的（延迟升序）与
+// 已收到的全部结果。onProgress(done,total,bestDelay) 实时报进程。
+func raceDelay(names []string, timeoutMs int, grace time.Duration, test delayTestFunc, onProgress func(done, total, best int)) ([]delayRes, []delayRes) {
+	if len(names) == 0 {
+		return nil, nil
+	}
+	ch := make(chan delayRes, len(names))
+	sem := make(chan struct{}, 16)
+	var wg sync.WaitGroup
+	for _, n := range names {
+		wg.Add(1)
+		go func(n string) {
+			defer wg.Done()
+			sem <- struct{}{}
+			defer func() { <-sem }()
+			start := time.Now()
+			d, err := test(n)
+			ch <- delayRes{name: n, delay: d, elapsed: time.Since(start), err: err}
+		}(n)
+	}
+	go func() { wg.Wait(); close(ch) }()
+
+	var all, alive []delayRes
+	var graceTimer *time.Timer
+	var graceCh <-chan time.Time
+	deadline := time.NewTimer(time.Duration(timeoutMs)*time.Millisecond + 3*time.Second)
+	defer deadline.Stop()
+loop:
+	for len(all) < len(names) {
+		select {
+		case r, ok := <-ch:
+			if !ok {
+				break loop
+			}
+			all = append(all, r)
+			if r.err == nil {
+				alive = append(alive, r)
+				if graceTimer == nil {
+					g := grace
+					if r.delay <= 300 {
+						g = grace / 3 // 已经很快，不用久等
+					}
+					graceTimer = time.NewTimer(g)
+					graceCh = graceTimer.C
+				}
+			}
+			if onProgress != nil {
+				best := 0
+				for _, a := range alive {
+					if best == 0 || a.delay < best {
+						best = a.delay
+					}
+				}
+				onProgress(len(all), len(names), best)
+			}
+		case <-graceCh:
+			break loop
+		case <-deadline.C:
+			break loop
+		}
+	}
+	if graceTimer != nil {
+		graceTimer.Stop()
+	}
+	sort.Slice(alive, func(i, j int) bool { return alive[i].delay < alive[j].delay })
+	return alive, all
+}
+
+// rankEndpoints 把竞速结果整理成面板推荐列表：活着的按延迟升序在前，
+// 最快标推荐；失败的在后标原因。
+func rankEndpoints(all []delayRes, timeoutMs int, current string) []endpointRankItem {
+	var alive, dead []delayRes
+	for _, r := range all {
+		if r.err == nil {
+			alive = append(alive, r)
+		} else {
+			dead = append(dead, r)
+		}
+	}
+	sort.Slice(alive, func(i, j int) bool { return alive[i].delay < alive[j].delay })
+	sort.Slice(dead, func(i, j int) bool { return dead[i].name < dead[j].name })
+	var out []endpointRankItem
+	for i, r := range alive {
+		out = append(out, endpointRankItem{
+			Name: r.name, Delay: r.delay, OK: true,
+			Recommended: i == 0, Current: r.name == current,
+			Note: fmt.Sprintf("延迟 %dms", r.delay),
+		})
+	}
+	for _, r := range dead {
+		out = append(out, endpointRankItem{
+			Name: r.name, OK: false, Current: r.name == current,
+			Note: classifyDelayFailure(r, timeoutMs),
+		})
+	}
+	return out
+}
+
+type endpointRankItem struct {
+	Name        string `json:"name"`
+	Delay       int    `json:"delay"`
+	OK          bool   `json:"ok"`
+	Note        string `json:"note"`
+	Recommended bool   `json:"recommended"`
+	Current     bool   `json:"current"`
+}
+
+// 上次最快端点持久化：下次打开优先测它，够快就秒连不用全池竞速。
+type lastGoodEndpoint struct {
+	Name  string    `json:"name"`
+	Delay int       `json:"delay"`
+	At    time.Time `json:"at"`
+}
+
+func lastGoodFile() string { return filepath.Join(guardianDir(), "warp-last-good.json") }
+
+func loadLastGood() lastGoodEndpoint {
+	var lg lastGoodEndpoint
+	if b, err := os.ReadFile(lastGoodFile()); err == nil {
+		json.Unmarshal(b, &lg)
+	}
+	return lg
+}
+
+func saveLastGood(name string, delay int) {
+	b, _ := json.Marshal(lastGoodEndpoint{Name: name, Delay: delay, At: time.Now()})
+	os.WriteFile(lastGoodFile(), b, 0o600)
+}
+
+// shouldSwitchFaster 明显更快才切，避免频繁抖动：至少快 40% 且差 300ms。
+func shouldSwitchFaster(current, best int) bool {
+	return best > 0 && current > 0 && best*5 <= current*3 && current-best >= 300
+}
+
+// homeCountrySuggest 所选国家没家宽节点时，找第一个有节点的国家推荐。
+func homeCountrySuggest(exclude string) string {
+	for _, cc := range []string{"JP", "US", "KR", "GB", "DE"} {
+		if cc == exclude {
+			continue
+		}
+		if len(buildHomeEntries(cc, 1)) > 0 {
+			return cc
+		}
+	}
+	return ""
+}
+
+func countryLabel(cc string) string {
+	switch cc {
+	case "JP":
+		return "日本"
+	case "US":
+		return "美国"
+	case "KR":
+		return "韩国"
+	case "GB":
+		return "英国"
+	case "DE":
+		return "德国"
+	default:
+		return cc
+	}
+}
+
+// resolveLastGoodName 上次最快端点名对不上当前池子时（订阅刷新后
+// 来源标签变了），按端点地址（IP:端口）匹配回当前名字，避免
+// 明明记住了好端点却每次全池重测。
+func resolveLastGoodName(names []string, lastGood string) string {
+	if lastGood == "" {
+		return ""
+	}
+	for _, n := range names {
+		if n == lastGood {
+			return n
+		}
+	}
+	addr := endpointAddr(lastGood)
+	if addr == "" {
+		return lastGood
+	}
+	for _, n := range names {
+		if endpointAddr(n) == addr {
+			return n
+		}
+	}
+	return lastGood
+}
+
+// endpointAddr 从端点名提取地址部分（最后一个空格后的 IP:端口）。
+func endpointAddr(name string) string {
+	parts := strings.Fields(name)
+	if len(parts) == 0 {
+		return ""
+	}
+	last := parts[len(parts)-1]
+	if strings.Contains(last, ":") {
+		return last
+	}
+	return ""
+}
