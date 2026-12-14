@@ -23,7 +23,7 @@ func TestSelfCheckNoteV25(t *testing.T) {
 
 // v25：上次最快端点按地址匹配回当前池子，秒连不全测。
 func TestResolveLastGoodNameV25(t *testing.T) {
-	names := []string{"IPv6·H3 [2602:fc59:b0:64::a29f:c702]:443", "优选·H3 162.159.198.2:443"}
+	names := []string{"IPv6·H3 [2602:fc59:b0:64::a29f:c702]:443", "优选·H3 203.0.113.2:443"}
 	if got := resolveLastGoodName(names, "IPv6·H3 [2602:fc59:b0:64::a29f:c702]:443"); got != names[0] {
 		t.Fatalf("精确匹配失败: %s", got)
 	}

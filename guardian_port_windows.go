@@ -41,7 +41,7 @@ func isOwnMihomoImage(name string) bool {
 
 // listeningPIDs 用 netstat 找监听指定端口的 PID
 func listeningPIDs(ports []int) []int {
-	cmd := exec.Command("netstat", "-ano", "-p", "TCP")
+	cmd := exec.Command("netstat", "-ano") // v58 含 UDP：DNS 1053 孤儿占用也要查
 	applyHidden(cmd)
 	out, err := cmd.Output()
 	if err != nil {
@@ -56,10 +56,19 @@ func listeningPIDs(ports []int) []int {
 	for _, ln := range strings.Split(string(out), "\n") {
 		fields := strings.Fields(ln)
 		// TCP  127.0.0.1:17890  0.0.0.0:0  LISTENING  1234
-		if len(fields) < 5 || !strings.EqualFold(fields[0], "TCP") {
+		// UDP  127.0.0.1:1053   *:*                    1234
+		if len(fields) < 4 {
 			continue
 		}
-		if !strings.EqualFold(fields[3], "LISTENING") {
+		pidField := 0
+		if strings.EqualFold(fields[0], "TCP") {
+			if len(fields) < 5 || !strings.EqualFold(fields[3], "LISTENING") {
+				continue
+			}
+			pidField = 4
+		} else if strings.EqualFold(fields[0], "UDP") {
+			pidField = 3
+		} else {
 			continue
 		}
 		local := fields[1]
@@ -71,7 +80,7 @@ func listeningPIDs(ports []int) []int {
 		if err != nil || !want[port] {
 			continue
 		}
-		pid, err := strconv.Atoi(fields[4])
+		pid, err := strconv.Atoi(fields[pidField])
 		if err != nil || pid <= 0 || seen[pid] {
 			continue
 		}

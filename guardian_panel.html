@@ -107,6 +107,40 @@ input[type=number]{width:200px}
 .btn.dangerbtn{background:#b91c1c;color:#fff}
 .acct button.switchbtn{background:#22c55e;color:#052e16;font-weight:800;border:none}
 #toast{position:fixed;bottom:20px;left:50%;transform:translateX(-50%);background:#052e16;color:#ecfdf5;border:1px solid #22c55e;padding:10px 18px;border-radius:10px;display:none;z-index:9;max-width:90%;text-align:center}
+
+/* v30 手机版布局：窄屏底部导航+单列全宽，桌面保持左侧栏 */
+.mhead{display:none}
+#androidNote{display:none}
+@media (max-width:720px){
+  body{font-size:15px}
+  .app{flex-direction:column;height:100dvh}
+  nav{order:2;width:100%;flex:none;flex-direction:row;align-items:stretch;padding:6px 4px calc(6px + env(safe-area-inset-bottom));border-right:none;border-top:1px solid rgba(255,255,255,.14)}
+  nav .logo,nav .ver{display:none}
+  .navitem{flex:1;flex-direction:column;gap:2px;padding:7px 2px;margin:0;font-size:11.5px;text-align:center;justify-content:center;min-height:52px}
+  .navitem .ic{font-size:19px;width:auto}
+  .navfoot{margin:0;display:flex;align-items:stretch}
+  .exit-top{width:auto;padding:7px 10px;font-size:12px;border-radius:12px}
+  main{order:1;flex:1;overflow-y:auto;padding:14px 14px 22px}
+  .mhead{display:flex;align-items:center;gap:9px;font-size:19px;font-weight:800;margin:2px 0 10px}
+  .mhead img{width:32px;height:32px;border-radius:8px}
+  .mhead .ver{padding:0;font-size:13px}
+  .page{max-width:100%}
+  .page h1{font-size:20px}
+  .card{padding:16px 15px;border-radius:14px}
+  .circle{width:min(64vw,220px);height:auto;aspect-ratio:1/1;border-width:8px}
+  .traffic .stat{flex:1;width:auto;min-width:0;padding:10px 6px}
+  .traffic .stat .v{font-size:15px}
+  .stats .stat{min-width:0;flex:1 1 42%}
+  .btn{padding:11px 20px;font-size:15px;min-height:44px}
+  .chip{padding:9px 15px;min-height:40px}
+  .sw{width:56px;height:32px}
+  .sw::after{width:24px;height:24px}
+  .sw.on::after{left:27px}
+  .eprow{flex-wrap:wrap}
+  .log{height:calc(100dvh - 230px)}
+  #toast{bottom:86px}
+  .modal{padding:18px}
+}
 </style></head><body>
 <div class="app">
 <nav>
@@ -121,6 +155,7 @@ input[type=number]{width:200px}
 <div class="navfoot"><button class="exit-top" id="btnExitTop">退出程序</button></div>
 </nav>
 <main>
+<div class="mhead"><img src="/guardian-icon.png" alt="">住宅守护<span class="ver">__GUARDIAN_VERSION_LABEL__</span></div>
 <section class="page on" id="page-home">
 <div class="home-top">
 <div class="home-node" id="homeNode">未连接</div>
@@ -142,10 +177,15 @@ input[type=number]{width:200px}
 <button class="btn ghost btnBugReport" id="btnBugHome" style="display:none">🐛 一键抓取BUG报告（已脱敏）</button>
 </div>
 
+<div class="card" id="androidNote">
+<h2>📱 安卓版说明</h2>
+<p class="line">安卓版支持<b>全机接管</b>：连接成功后会弹系统 VPN 权限，点「允许」后所有 App 流量走隧道智能分流（国内直连、国外走隧道），右上角有 VPN 图标，Chrome 直接能开国外网站。</p>
+<p class="line muted">拒绝 VPN 权限则回退本地代理端口模式：连接是通的，但其他 App 不会自动走隧道。断开连接或退出程序会自动拆除 VPN 恢复网络。</p>
+</div>
 <div class="card">
 <h2>接管模式</h2>
-<div class="switchrow"><div class="txt"><div class="t">系统代理</div><div class="d">浏览器和走系统代理的软件经隧道出去（默认）</div></div><button class="sw" data-mode="sysproxy" aria-label="系统代理"></button></div>
-<div class="switchrow"><div class="txt"><div class="t">虚拟网卡 TUN 增强模式</div><div class="d">全机流量走隧道，不走系统代理的软件和游戏也覆盖，需要管理员权限</div></div><button class="sw" data-mode="tun" aria-label="虚拟网卡 TUN"></button></div>
+<div class="switchrow" id="rowSysProxy"><div class="txt"><div class="t" id="rowSysProxyT">系统代理</div><div class="d" id="rowSysProxyD">浏览器和走系统代理的软件经隧道出去（默认）</div></div><button class="sw" data-mode="sysproxy" aria-label="系统代理"></button></div>
+<div class="switchrow" id="rowTun"><div class="txt"><div class="t">虚拟网卡 TUN 增强模式</div><div class="d">全机流量走隧道，不走系统代理的软件和游戏也覆盖，需要管理员权限</div></div><button class="sw" data-mode="tun" aria-label="虚拟网卡 TUN"></button></div>
 <div class="switchrow"><div class="txt"><div class="t">仅代理端口</div><div class="d">不接管系统，只开本地 SOCKS5/HTTP 端口给其他软件填</div></div><button class="sw" data-mode="port" aria-label="仅代理端口"></button></div>
 <p class="line" id="modeLine">—</p>
 <p class="line muted">本地代理端口（SOCKS5/HTTP）：<b id="proxyAddr">127.0.0.1:17890</b>
@@ -418,10 +458,26 @@ document.getElementById('btnAcctImport').onclick=function(){
     poll();
   });
 };
+var stopGuardUntil=0, stopGuardScope='all'; // v36 断开守卫：all=全断 home=只断住宅
+var startGuardUntil=0, startGuardScope=''; // v37 重连守卫：只挡旧轮询拨回，不挡手动拨开关
 function poll(){
   fetch('/api/guardian/status').then(function(r){return r.json();}).then(function(d){
     warpOn=!!d.warpOn; warpStarting=!!d.warpStarting && !warpOn;
     homeOn=!!d.homeOn; homeStarting=!!d.homeStarting && !homeOn;
+    // v36：断开守卫 15 秒，后端确认全关就提前解除；守卫期内轮询
+    // 不许把开关/进度拨回去（真机 v35 守卫 4 秒过期后开关复活）。
+    if(stopGuardUntil && !d.homeOn && !d.homeStarting && (stopGuardScope==='home' || (!d.warpOn && !d.warpStarting))) stopGuardUntil=0;
+    var stopping=Date.now()<stopGuardUntil;
+    if(stopping){homeOn=false;homeStarting=false;d.homePct=0;d.homePhase='';
+      if(stopGuardScope!=='home'){warpOn=false;warpStarting=false;d.warpPct=0;d.warpPhase='';}}
+    // v37：用户刚手动重连时，断开前发出的旧轮询可能晚到并把开关
+    // 拨回关。重连守卫期内后端还没报 starting 就保持本地连接中；
+    // 后端确认 on/starting 后提前解除。守卫不拦截用户再次点断开。
+    if(startGuardUntil && ((startGuardScope==='warp'&&(d.warpOn||d.warpStarting)) || (startGuardScope==='home'&&(d.homeOn||d.homeStarting)))) startGuardUntil=0;
+    if(Date.now()<startGuardUntil && !stopping){
+      if(startGuardScope==='warp' && !warpOn){warpStarting=true; if(!d.warpPhase)d.warpPhase='正在重新连接…'; if(!d.warpPct)d.warpPct=5;}
+      if(startGuardScope==='home' && !homeOn){homeStarting=true; if(!d.homePhase)d.homePhase='正在重新连接住宅守护…'; if(!d.homePct)d.homePct=5;}
+    }
     document.getElementById('wExitIP').textContent=d.warpExitIP||'未测';
     document.getElementById('wFront').textContent=d.warpFront||'—';
     document.getElementById('wDelay').textContent=d.warpDelay?(d.warpDelay+' ms'):'—';
@@ -459,14 +515,17 @@ function poll(){
     var routeNames={smart:'智能分流（国内直连，国外走隧道）',global:'全局代理（全部走隧道）',direct:'全局直连（流量不走隧道）'};
     document.getElementById('routeLine').textContent='当前：'+(routeNames[d.routeMode]||routeNames.smart);
     renderHomePreload(d.homePreload);
-    document.getElementById('gProxyLine').textContent=d.modeNote||(d.sysProxyOn?'系统代理已接管（停止连接自动恢复）':'未接管（链路通了才接管，不会让你断网）');
+    var isAndroid=(d.platform==='android');
+    document.getElementById('gProxyLine').textContent=d.modeNote||(isAndroid?(d.vpnOn?'全机接管已开启（右上角有 VPN 图标）':'全机接管未开启（链路通了才接管，不会让你断网）'):(d.sysProxyOn?'系统代理已接管（停止连接自动恢复）':'未接管（链路通了才接管，不会让你断网）'));
+    if(isAndroid){var rt=document.getElementById('rowSysProxyT'),rd=document.getElementById('rowSysProxyD'),rw=document.getElementById('rowTun');
+      if(rt)rt.textContent='全机接管（VPN）'; if(rd)rd.textContent='连接成功后弹系统 VPN 权限，所有 App 走隧道智能分流（默认）'; if(rw)rw.style.display='none';}
     curMode=d.takeoverMode||'sysproxy';
     document.querySelectorAll('.sw[data-mode]').forEach(function(c){c.classList.toggle('on',c.dataset.mode===curMode);});
     document.getElementById('modeLine').textContent=(d.modeStatus||'')+(d.isAdmin?' · 管理员身份':'');
     renderRefresh(d);
     document.getElementById('proxyAddr').textContent=d.proxyAddr||'127.0.0.1:17890';
     renderSelfCheck(d.selfCheck);
-    document.getElementById('btnElevate').style.display=(curMode==='tun'&&!d.isAdmin)?'inline-block':'none';
+    document.getElementById('btnElevate').style.display=(d.platform!=='android'&&curMode==='tun'&&!d.isAdmin)?'inline-block':'none';
     document.getElementById('hError').textContent=d.lastError||'';
     document.getElementById('homeFallbackNote').textContent=d.homeFallbackNote||'';
     var sug=document.getElementById('btnHomeSuggest');
@@ -500,22 +559,63 @@ function needAccountFirst(){
   if(acctCount===0){welcomeDismissed=false;showWelcome();toast('先注册或导入 WARP 账户，再开启连接');return true;}
   return false;
 }
+// v36 强制断开：点断开立刻灭开关、清进度、回未连接，不等后端确认。
+function renderStoppedUI(scope){
+  startGuardUntil=0; startGuardScope='';
+  stopGuardScope=scope||'all';
+  if(stopGuardScope!=='home'){warpOn=false;warpStarting=false;}
+  homeOn=false;homeStarting=false;connectAll=false;
+  stopGuardUntil=Date.now()+15000;
+  var swW=document.getElementById('swWarp'),swH=document.getElementById('swHome');
+  if(swH)swH.classList.remove('on');
+  document.getElementById('swHomeDesc').textContent=warpOn?'关：拨开关开启住宅守护':'关：先开启连接①，再拨这个开关';
+  setProg('hProg','hProgBar','hProgText',false,0,'');
+  if(stopGuardScope==='home' && warpOn){ setTimeout(poll,300); return; }
+  if(swW)swW.classList.remove('on');
+  document.getElementById('swWarpDesc').textContent='关：拨开关开启连接①';
+  setProg('wProg','wProgBar','wProgText',false,0,'');
+  setProg('homeProg','homeProgBar','homeProgText',false,0,'');
+  var circle=document.getElementById('btnCircle');
+  circle.classList.remove('on');circle.classList.remove('busy');
+  document.getElementById('circleState').textContent='未连接';
+  document.getElementById('circleSub').textContent='点击一键连接';
+  document.getElementById('homeNode').textContent='未连接';
+  document.getElementById('homeDelay').textContent='点大按钮一键连接（WARP + 住宅）';
+  document.getElementById('homeExitLine').textContent='';
+}
+function forceStopFetch(url,doneMsg){
+  // 断开请求 3 秒硬超时：后端慢也不停在「正在断开」，本地已强制断开
+  var ctl=(typeof AbortController!=='undefined')?new AbortController():null;
+  var timer=ctl?setTimeout(function(){ctl.abort();},3000):null;
+  fetch(url,{method:'POST',signal:ctl?ctl.signal:undefined})
+    .then(function(){if(timer)clearTimeout(timer);toast(doneMsg);setTimeout(poll,300);})
+    .catch(function(){if(timer)clearTimeout(timer);toast(doneMsg+'（本地已强制断开）');setTimeout(poll,300);});
+}
 function toggleWarp(){
-  if(!warpOn && needAccountFirst()) return;
-  if(warpOn){ fetch('/api/guardian/warp/stop',{method:'POST'}).then(function(){setTimeout(poll,600);}); return; }
-  if(warpStarting) return;
-  warpStarting=true; poll();
-  fetch('/api/guardian/warp/start',{method:'POST'}).then(function(){setTimeout(poll,1000);}).catch(function(){warpStarting=false;poll();});
+  if(!warpOn && !warpStarting && needAccountFirst()) return;
+  if(warpOn||warpStarting){ renderStoppedUI();toast('正在断开…'); forceStopFetch('/api/guardian/warp/stop','已断开'); return; }
+  // v37 手动重连立刻解除断开守卫并点亮开关，不等后端/轮询确认
+  stopGuardUntil=0; startGuardScope='warp'; startGuardUntil=Date.now()+15000; warpStarting=true;
+  document.getElementById('swWarp').classList.add('on');
+  document.getElementById('swWarpDesc').textContent='正在重新连接…';
+  setProg('wProg','wProgBar','wProgText',true,5,'正在重新连接…');
+  var circle=document.getElementById('btnCircle'); circle.classList.add('busy');
+  document.getElementById('circleState').textContent='连接中…';
+  document.getElementById('circleSub').textContent='正在重新连接…（点击断开）';
+  fetch('/api/guardian/warp/start',{method:'POST'}).then(function(){setTimeout(poll,300);}).catch(function(){startGuardUntil=0;warpStarting=false;poll();});
 }
 function startHome(){
-  if(homeStarting) return;
-  homeStarting=true; poll();
+  if(homeStarting){ renderStoppedUI('home');toast('正在断开住宅守护…'); forceStopFetch('/api/guardian/home/stop','住宅守护已断开'); return; }
+  stopGuardUntil=0; startGuardScope='home'; startGuardUntil=Date.now()+15000; homeStarting=true;
+  document.getElementById('swHome').classList.add('on');
+  document.getElementById('swHomeDesc').textContent='正在重新连接住宅守护…';
+  setProg('hProg','hProgBar','hProgText',true,5,'正在重新连接住宅守护…');
   var pinned=document.getElementById('gPinned').checked?'1':'0';
   fetch('/api/guardian/home/start?cc='+gCC+'&pinned='+pinned+(gNodeIP?'&node='+encodeURIComponent(gNodeIP):''),{method:'POST'})
-    .then(function(){setTimeout(poll,1000);}).catch(function(){homeStarting=false;poll();});
+    .then(function(){setTimeout(poll,300);}).catch(function(){startGuardUntil=0;homeStarting=false;poll();});
 }
 function toggleHome(){
-  if(homeOn){ fetch('/api/guardian/home/stop',{method:'POST'}).then(function(){setTimeout(poll,600);}); return; }
+  if(homeOn||homeStarting){ renderStoppedUI('home'); toast('正在断开住宅守护…'); forceStopFetch('/api/guardian/home/stop','住宅守护已断开'); return; }
   startHome();
 }
 function saveSettings(kind){
@@ -535,12 +635,19 @@ document.getElementById('btnSaveEp').onclick=function(){saveSettings('ep');};
 document.getElementById('btnSaveChain').onclick=function(){saveSettings('chain');};
 document.getElementById('btnSubEye').onclick=function(){var i=document.getElementById('gSub');i.type=(i.type==='password'?'text':'password');};
 function exitProgram(){
-  if(!confirm('退出住宅守护？两个连接都会停，虚拟网卡和系统代理自动恢复，程序完全退出。')) return;
-  fetch('/api/guardian/exit',{method:'POST'}).then(function(){
-    document.body.innerHTML='<p style="padding:40px;font-size:20px;text-align:center">住宅守护已退出，系统代理已恢复，可以关掉这个页面了。</p>';
-  }).catch(function(){
-    document.body.innerHTML='<p style="padding:40px;font-size:20px;text-align:center">住宅守护已退出，可以关掉这个页面了。</p>';
-  });
+  var isAndroid=navigator.userAgent.indexOf('HomeIPHunter-Android')>=0;
+  if(!confirm(isAndroid?'完全退出住宅守护？两个连接都会停，VPN 拆除、网络恢复、后台服务和通知一并关闭。':'退出住宅守护？两个连接都会停，虚拟网卡和系统代理自动恢复，程序完全退出。')) return;
+  var done=function(){
+    document.body.innerHTML='<p style="padding:40px;font-size:20px;text-align:center">'+(isAndroid?'住宅守护已完全退出，VPN 已拆除、网络已恢复。':'住宅守护已退出，系统代理已恢复，可以关掉这个页面了。')+'</p>';
+  };
+  // v33 退出不等 Go 响应：安卓立刻走 Java 桥强退（拆VPN/停服务/杀进程），
+  // 桌面 1 秒竞速显示已退出，Go 侧 800ms 内必退。
+  if(isAndroid && window.AndroidBridge && AndroidBridge.exitApp){
+    try{fetch('/api/guardian/exit',{method:'POST'});}catch(e){}
+    done(); AndroidBridge.exitApp(); return;
+  }
+  fetch('/api/guardian/exit',{method:'POST'}).then(done).catch(done);
+  setTimeout(done,1000);
 }
 document.getElementById('btnExitTop').onclick=exitProgram;
 
@@ -576,7 +683,7 @@ function renderEpRank(list){
     var badge=it.recommended?' ⭐推荐':'';
     var cur=it.current?' <b style="color:#86efac">● 当前</b>':'';
     var delay=it.ok?('<b>'+it.delay+' ms</b>'):'<span class="muted">'+escHtml(it.note)+'</span>';
-    var btn=(it.ok&&!it.current)?'<button data-ep="'+escHtml(it.name)+'">用这个</button>':'';
+    var btn=(!it.current)?'<button data-ep="'+escHtml(it.name)+'">用这个</button>':'';
     return '<div class="eprow'+(it.recommended?' rec':'')+(it.current?' cur':'')+'"><span class="nm">'+escHtml(it.name)+badge+cur+'</span>'+delay+btn+'</div>';
   }).join('');
   el.querySelectorAll('button').forEach(function(b){
@@ -600,6 +707,7 @@ document.getElementById('btnHomeSuggest').onclick=function(){
 };
 
 // ---- v22 桌面式界面：导航切换 / 首页大圆按钮 / 流量 ----
+if(navigator.userAgent.indexOf('HomeIPHunter-Android')>=0){var an=document.getElementById('androidNote');if(an)an.style.display='block';}
 document.querySelectorAll('.navitem').forEach(function(n){
   n.onclick=function(){
     document.querySelectorAll('.navitem').forEach(function(x){x.classList.remove('on');});
@@ -620,12 +728,11 @@ function fmtDur(sec){
   return (h>0?h+'时':'')+(m>0||h>0?m+'分':'')+s+'秒';
 }
 document.getElementById('btnCircle').onclick=function(){
-  if(warpOn||homeOn){
-    connectAll=false;
-    fetch('/api/guardian/warp/stop',{method:'POST'}).then(function(){setTimeout(poll,600);});
+  if(warpOn||homeOn||warpStarting||homeStarting){
+    renderStoppedUI();toast('正在断开…');
+    forceStopFetch('/api/guardian/warp/stop','已断开');
     return;
   }
-  if(warpStarting||homeStarting) return;
   if(needAccountFirst()) return;
   connectAll=true;
   toggleWarp();
@@ -634,16 +741,17 @@ function renderHome(d){
   var circle=document.getElementById('btnCircle');
   var busy=warpStarting||homeStarting;
   circle.classList.toggle('on',!!(warpOn||homeOn)&&!busy);
+  circle.title=busy?'连接中，点击断开':((warpOn||homeOn)?'点击断开':'点击一键连接');
   circle.classList.toggle('busy',busy);
   document.getElementById('circleState').textContent=busy?'连接中…':((warpOn||homeOn)?'已连接':'未连接');
-  document.getElementById('circleSub').textContent=busy?(d.warpPhase||d.homePhase||'正在测速选最快端点…'):((warpOn||homeOn)?'点击断开':'点击一键连接');
+  document.getElementById('circleSub').textContent=busy?((d.warpPhase||d.homePhase||'正在连接…')+'（点击断开）'):((warpOn||homeOn)?'点击断开':'点击一键连接');
   var node='未连接', delay='点大按钮一键连接（WARP + 住宅）';
   if(homeOn){node='🏡 '+(d.currentHome||'住宅节点');delay='住宅出口 '+(d.exitIP||'测速中…');}
   else if(warpOn){node='⚡ '+(d.warpFront||'WARP');delay='延迟 '+(d.warpDelay?d.warpDelay+' ms':'—')+' · 出口 '+(d.warpExitIP||'—');}
   else if(busy){node='正在连接…';delay=d.warpPhase||d.homePhase||'';}
   document.getElementById('homeNode').textContent=node;
   document.getElementById('homeDelay').textContent=delay;
-  document.getElementById('homeExitLine').textContent=(warpOn||homeOn)?('实际状态：'+(d.tunOn?'虚拟网卡已接管全机流量':(d.sysProxyOn?'系统代理已接管':'仅代理端口'))):'';
+  document.getElementById('homeExitLine').textContent=(warpOn||homeOn)?('实际状态：'+(d.platform==='android'?(d.vpnOn?'全机接管已开启（VPN 图标在右上角）':'全机接管未开启，仅本地代理端口'):(d.tunOn?'虚拟网卡已接管全机流量':(d.sysProxyOn?'系统代理已接管':'仅代理端口')))):'';
   setProg('homeProg','homeProgBar','homeProgText',busy,homeStarting?d.homePct:d.warpPct,homeStarting?(d.homePhase||'开启住宅中…'):(d.warpPhase||'开启 WARP 中…'));
   // 流量速率：累计字节差分
   var now=Date.now();
@@ -712,13 +820,9 @@ function renderHomePreload(p){
     };
   });
 }
-document.getElementById('swWarp').onclick=function(){
-  if(warpStarting){toast('WARP 正在连接中，稍等…');return;}
-  toggleWarp();
-};
+document.getElementById('swWarp').onclick=function(){ toggleWarp(); }; // v33 连接中点开关=断开
 document.getElementById('swHome').onclick=function(){
-  if(homeStarting){toast('住宅守护正在连接中，稍等…');return;}
-  if(!homeOn && !canHome){toast('先开启连接① WARP，再开住宅守护');return;}
+  if(!homeOn && !homeStarting && !canHome){toast('先开启连接① WARP，再开住宅守护');return;}
   toggleHome();
 };
 document.querySelectorAll('.sw[data-route]').forEach(function(c){
@@ -864,20 +968,65 @@ function exportSave(id,all){
       toast(d.error||'导出失败');
     }).catch(function(){toast('导出请求失败');});
 }
+function fetchBugReport(){
+  // v36：8 秒硬超时（后端 5 秒必出报告/部分报告），超时走本地兜底报告
+  var ctl=(typeof AbortController!=='undefined')?new AbortController():null;
+  var timer=ctl?setTimeout(function(){ctl.abort();},8000):null;
+  return fetch('/api/guardian/bug-report',ctl?{signal:ctl.signal}:undefined)
+    .then(function(r){if(timer)clearTimeout(timer);return r.text();})
+    .catch(function(e){if(timer)clearTimeout(timer);throw e;});
+}
+function localFallbackBugReport(){
+  // v36 本地兜底报告：后端生成超时/失败也必出文件，不只弹失败提示
+  var lines=['住宅守护 BUG 报告（本地兜底报告：后端生成超时，先出这份）',
+    '生成时间：'+new Date().toLocaleString(),
+    '页面标题：'+document.title,
+    'WARP开关：'+(warpOn?'开':(warpStarting?'连接中':'关')),
+    '住宅开关：'+(homeOn?'开':(homeStarting?'连接中':'关')),
+    'WARP状态：'+(document.getElementById('swWarpDesc')||{}).textContent,
+    '住宅状态：'+(document.getElementById('swHomeDesc')||{}).textContent,
+    '首页状态：'+(document.getElementById('circleState')||{}).textContent+' '+(document.getElementById('circleSub')||{}).textContent,
+    '--- 最近内核日志（页面可见部分）---',
+    ((document.getElementById('gLog')||{}).textContent||'').slice(-4000),
+    '说明：本报告不含密钥/订阅链接。'];
+  return lines.join('\n');
+}
 function bugReportSave(){
+  // v34 安卓：保存到下载目录 + 系统分享面板（WebView 复制/下载都不可靠）
+  if(window.AndroidBridge && AndroidBridge.shareBugReport){
+    toast('正在生成 BUG 报告…');
+    fetchBugReport().then(function(t){
+      AndroidBridge.shareBugReport(t&&t.length>20?t:localFallbackBugReport());
+    }).catch(function(){AndroidBridge.shareBugReport(localFallbackBugReport());});
+    return;
+  }
   fetch('/api/guardian/bug-report/save',{method:'POST'})
     .then(function(r){return r.json();})
     .then(function(d){
       if(d.ok){toast(d.note||'BUG报告已保存');return;}
       if(d.unsupported){window.location='/api/guardian/bug-report';return;}
       toast(d.error||'保存失败');
-    }).catch(function(){toast('保存请求失败');});
+    }).catch(function(){
+      // v36：保存接口失败也出本地兜底报告文件
+      var a=document.createElement('a');
+      a.href='data:text/plain;charset=utf-8,'+encodeURIComponent(localFallbackBugReport());
+      a.download='住宅守护-BUG报告-本地兜底.txt';a.click();
+      toast('已保存本地兜底报告');
+    });
 }
 document.querySelectorAll('.btnBugReport').forEach(function(b){b.onclick=bugReportSave;});
 document.getElementById('btnBugCopy').onclick=function(){
-  fetch('/api/guardian/bug-report').then(function(r){return r.text();}).then(function(t){
-    if(navigator.clipboard)navigator.clipboard.writeText(t).then(function(){toast('BUG报告已复制（已脱敏），粘贴发给维护者即可');});
-    else toast('复制不可用，点一键抓取保存文件');
+  // v34：安卓 WebView 里 navigator.clipboard 点了没反应，改走保存+分享
+  if(window.AndroidBridge && AndroidBridge.copyText){
+    fetchBugReport().then(function(t){AndroidBridge.copyText(t&&t.length>20?t:localFallbackBugReport());})
+    .catch(function(){AndroidBridge.copyText(localFallbackBugReport());});
+    return;
+  }
+  fetchBugReport().then(function(t){
+    if(navigator.clipboard&&navigator.clipboard.writeText){
+      navigator.clipboard.writeText(t).then(function(){toast('BUG报告已复制（已脱敏），粘贴发给维护者即可');})
+      .catch(function(){toast('复制失败，点「一键抓取BUG报告」保存文件');});
+    } else toast('复制不可用，点一键抓取保存文件');
   }).catch(function(){toast('抓取失败');});
 };
 

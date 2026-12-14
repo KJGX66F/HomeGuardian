@@ -15,33 +15,33 @@ func TestDNSBootstrapNoDoHDeadlockV28(t *testing.T) {
 		"respect-rules: false",
 		"default-nameserver: [223.5.5.5, 119.29.29.29]",
 		"proxy-server-nameserver: [223.5.5.5, 119.29.29.29]",
-		"nameserver: [223.5.5.5, 119.29.29.29, 8.8.8.8, 1.1.1.1]",
+		"nameserver: [223.5.5.5, 119.29.29.29]",
 		"fallback-nameserver: [223.5.5.5, 119.29.29.29]",
-		`"cp.cloudflare.com": [223.5.5.5, 119.29.29.29]`,
 	} {
 		if !strings.Contains(boot, want) {
 			t.Fatalf("bootstrap DNS 缺 %q:\n%s", want, boot)
 		}
 	}
-	if strings.Contains(boot, "dns-query") {
-		t.Fatal("隧道未通时绝不能用国外 DoH（死循环真因）")
+	// v40：bootstrap 零国外 DNS（直连国外 UDP/DoH 在真机被污染），
+	// 探活走 IP 直连不需要解析。
+	if strings.Contains(boot, "nameserver: [223.5.5.5, 119.29.29.29, https://") {
+		t.Fatal("隧道未通时主 nameserver 绝不能用国外 DoH（死循环真因）")
 	}
 
 	ready := buildDNSBlockState(routeSmart, true, false)
 	if !strings.Contains(ready, "respect-rules: true") {
 		t.Fatal("隧道真通后应 respect-rules")
 	}
-	udpAt := strings.Index(ready, "nameserver: [8.8.8.8, 1.1.1.1, https://")
-	if udpAt < 0 {
-		t.Fatalf("ready 态普通 UDP 应排在 DoH 前面:\n%s", ready)
+	if !strings.Contains(ready, "nameserver: [https://1.1.1.1/dns-query, https://8.8.8.8/dns-query]") {
+		t.Fatalf("ready 态应 DoH 经隧道解析:\n%s", ready)
 	}
-	if !strings.Contains(ready, "fallback-nameserver: [223.5.5.5, 119.29.29.29]") {
-		t.Fatal("ready 态 fallback 应回国内 UDP 兜底")
+	if strings.Contains(ready, "fallback-nameserver") {
+		t.Fatal("ready 态不设 fallback（直连查询会吃污染结果）")
 	}
 
 	degraded := buildDNSBlockState(routeSmart, true, true)
-	if strings.Contains(degraded, "dns-query") || !strings.Contains(degraded, "respect-rules: false") {
-		t.Fatal("降级态应零 DoH 且不走规则")
+	if strings.Contains(degraded, "nameserver: [223.5.5.5, 119.29.29.29, https://") || !strings.Contains(degraded, "respect-rules: false") {
+		t.Fatal("降级态主 nameserver 应零 DoH 且不走规则")
 	}
 }
 

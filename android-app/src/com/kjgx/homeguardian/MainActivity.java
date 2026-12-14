@@ -3,11 +3,17 @@ package com.kjgx.homeguardian;
 import android.Manifest;
 import android.app.Activity;
 import android.app.AlertDialog;
+import android.content.ClipData;
+import android.content.ClipboardManager;
 import android.content.ContentValues;
+import android.content.Context;
 import android.content.DialogInterface;
 import android.content.Intent;
 import android.content.pm.PackageManager;
+import android.net.LocalSocket;
+import android.net.LocalSocketAddress;
 import android.net.Uri;
+import android.net.VpnService;
 import android.os.Build;
 import android.os.Bundle;
 import android.os.Environment;
@@ -26,6 +32,7 @@ import android.webkit.WebResourceRequest;
 import android.webkit.WebSettings;
 import android.webkit.WebView;
 import android.webkit.WebViewClient;
+import android.webkit.JavascriptInterface;
 import android.widget.Button;
 import android.widget.FrameLayout;
 import android.widget.LinearLayout;
@@ -53,6 +60,8 @@ public class MainActivity extends Activity {
     private static final int MAX_POLLS = 40;
 
     private final Handler ui = new Handler(Looper.getMainLooper());
+    private volatile boolean vpnPollStop;
+    private volatile boolean vpnPrompting;
     private FrameLayout root;
     private WebView webView;
 
@@ -66,6 +75,150 @@ public class MainActivity extends Activity {
             try { requestPermissions(new String[]{Manifest.permission.POST_NOTIFICATIONS}, 1001); } catch (Exception ignored) {}
         }
         startFlow();
+        startVpnPoller();
+    }
+
+    // v31 全机接管：轮询面板状态，Go 核心链路真通后置 vpnWant，
+    // 这里弹系统 VPN 权限（prepare），同意后启动 GuardianVpnService
+    // 建 TUN 并把 fd 发给 Go；拒绝则发 'D' 让 Go 回退本地端口模式。
+    private void startVpnPoller() {
+        new Thread(new Runnable() {
+            @Override public void run() {
+                while (!vpnPollStop) {
+                    try { Thread.sleep(1500); } catch (InterruptedException e) { return; }
+                    if (vpnPrompting || GuardianVpnService.running) continue;
+                    String st = fetchStatusText();
+                    if (st != null && st.contains("\"vpnWant\":true")) {
+                        vpnPrompting = true;
+                        ui.post(new Runnable() { @Override public void run() { requestVpn(); } });
+                    }
+                }
+            }
+        }, "vpn-want-poller").start();
+    }
+
+    private String fetchStatusText() {
+        HttpURLConnection c = null;
+        try {
+            c = (HttpURLConnection) new URL(PANEL_BASE + "/api/guardian/status").openConnection();
+            c.setConnectTimeout(800); c.setReadTimeout(1500);
+            InputStream in = c.getInputStream();
+            byte[] buf = new byte[65536]; int total = 0, n;
+            while (total < buf.length && (n = in.read(buf, total, buf.length - total)) != -1) total += n;
+            in.close();
+            return new String(buf, 0, total, "UTF-8");
+        } catch (Exception e) { return null; }
+        finally { if (c != null) c.disconnect(); }
+    }
+
+    private void requestVpn() {
+        try {
+            Intent prep = VpnService.prepare(this);
+            if (prep == null) {
+                startService(new Intent(this, GuardianVpnService.class));
+                vpnPrompting = false;
+            } else {
+                startActivityForResult(prep, 2001);
+            }
+        } catch (Exception e) {
+            vpnPrompting = false;
+            sendVpnDenied();
+        }
+    }
+
+    @Override
+    protected void onActivityResult(int requestCode, int resultCode, Intent data) {
+        super.onActivityResult(requestCode, resultCode, data);
+        if (requestCode != 2001) return;
+        vpnPrompting = false;
+        if (resultCode == RESULT_OK) {
+            startService(new Intent(this, GuardianVpnService.class));
+        } else {
+            Toast.makeText(this, "已拒绝 VPN 权限：全机接管未开启，其他 App 不走隧道", Toast.LENGTH_LONG).show();
+            sendVpnDenied();
+        }
+    }
+
+    private void sendVpnDenied() {
+        new Thread(new Runnable() { @Override public void run() {
+            LocalSocket s = null;
+            try {
+                s = new LocalSocket();
+                s.connect(new LocalSocketAddress(
+                        new File(getFilesDir(), "guardian/vpn-fd.sock").getAbsolutePath(),
+                        LocalSocketAddress.Namespace.FILESYSTEM));
+                OutputStream out = s.getOutputStream();
+                out.write('D'); out.flush();
+            } catch (Exception ignored) {
+            } finally { if (s != null) { try { s.close(); } catch (Exception ignored) {} } }
+        }}).start();
+    }
+
+    /** v34：BUG 报告存到 下载/HomeGuardian 并弹系统分享，点了必有反应。 */
+    private void saveAndShareBug(String text) {
+        String fn = "HomeGuardian-BUG-" + new java.text.SimpleDateFormat("yyyyMMdd-HHmmss", java.util.Locale.US).format(new java.util.Date()) + ".txt";
+        String where = null;
+        Uri savedUri = null;
+        try {
+            OutputStream out;
+            if (Build.VERSION.SDK_INT >= 29) {
+                ContentValues cv = new ContentValues();
+                cv.put(MediaStore.Downloads.DISPLAY_NAME, fn);
+                cv.put(MediaStore.Downloads.MIME_TYPE, "text/plain");
+                cv.put(MediaStore.Downloads.RELATIVE_PATH, Environment.DIRECTORY_DOWNLOADS + "/HomeGuardian");
+                Uri u = getContentResolver().insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, cv);
+                if (u == null) throw new Exception("无法写入下载目录");
+                out = getContentResolver().openOutputStream(u);
+                savedUri = u;
+                where = "下载/HomeGuardian/" + fn;
+            } else {
+                File dir = getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS);
+                if (dir == null) dir = getFilesDir();
+                dir = new File(dir, "HomeGuardian");
+                if (!dir.exists()) dir.mkdirs();
+                File f = new File(dir, fn);
+                out = new FileOutputStream(f);
+                where = f.getAbsolutePath();
+            }
+            out.write(text.getBytes("UTF-8"));
+            out.close();
+        } catch (Exception e) {
+            Toast.makeText(this, "保存 BUG 报告失败：" + e.getMessage(), Toast.LENGTH_LONG).show();
+        }
+        if (where != null) Toast.makeText(this, "BUG 报告已保存到：" + where, Toast.LENGTH_LONG).show();
+        try {
+            Intent send = new Intent(Intent.ACTION_SEND);
+            send.setType("text/plain");
+            send.putExtra(Intent.EXTRA_SUBJECT, "住宅守护 BUG 报告");
+            // v46：分享文件 Uri 而不是整段文本，大报告文本分享易失败
+            if (savedUri != null) {
+                send.putExtra(Intent.EXTRA_STREAM, savedUri);
+                send.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+            } else {
+                send.putExtra(Intent.EXTRA_TEXT, text);
+            }
+            startActivity(Intent.createChooser(send, "发送 BUG 报告"));
+        } catch (Exception e) {
+            Toast.makeText(this, "分享面板打开失败，报告文件已保存，可手动发送", Toast.LENGTH_LONG).show();
+        }
+    }
+
+    /** v32 完整退出：拆 VPN → 停 PanelService（连带杀 Go/撤通知）→ 关任务 → 结束进程。 */
+    private void completeExit() {
+        vpnPollStop = true;
+        try {
+            Intent stop = new Intent(this, GuardianVpnService.class);
+            stop.setAction(GuardianVpnService.ACTION_STOP);
+            startService(stop);
+        } catch (Exception ignored) {}
+        try { stopService(new Intent(this, GuardianVpnService.class)); } catch (Exception ignored) {}
+        try { stopService(new Intent(this, PanelService.class)); } catch (Exception ignored) {}
+        Toast.makeText(this, "住宅守护已完全退出，VPN 已拆除、网络已恢复", Toast.LENGTH_LONG).show();
+        finishAndRemoveTask();
+        // 给服务拆除留一点时间再结束进程，确保通知/VPN 图标消失
+        ui.postDelayed(new Runnable() { @Override public void run() {
+            android.os.Process.killProcess(android.os.Process.myPid());
+        } }, 600);
     }
 
     private void startFlow() {
@@ -162,6 +315,32 @@ public class MainActivity extends Activity {
                 return true;
             }
         });
+        // v32 完整退出桥：面板点「退出程序」后调这里，Java 壳拆 VPN、
+        // 停后台服务、撤通知、关任务、结束进程——只关页面不叫退出。
+        webView.addJavascriptInterface(new Object() {
+            @JavascriptInterface
+            public void exitApp() {
+                ui.post(new Runnable() { @Override public void run() { completeExit(); } });
+            }
+            // v34 BUG 报告：WebView 里复制点了没反应，改保存文件 + 系统分享。
+            @JavascriptInterface
+            public void shareBugReport(final String text) {
+                ui.post(new Runnable() { @Override public void run() { saveAndShareBug(text); } });
+            }
+            // v46 真复制：系统剪贴板 + 成功提示（旧版复制按钮其实走分享）
+            @JavascriptInterface
+            public void copyText(final String text) {
+                ui.post(new Runnable() { @Override public void run() {
+                    try {
+                        ClipboardManager cm = (ClipboardManager) getSystemService(Context.CLIPBOARD_SERVICE);
+                        cm.setPrimaryClip(ClipData.newPlainText("住宅守护 BUG 报告", text));
+                        Toast.makeText(MainActivity.this, "BUG报告已复制（已脱敏），粘贴发送即可", Toast.LENGTH_LONG).show();
+                    } catch (Exception e) {
+                        Toast.makeText(MainActivity.this, "复制失败，点一键抓取保存文件", Toast.LENGTH_LONG).show();
+                    }
+                } });
+            }
+        }, "AndroidBridge");
         root.addView(webView, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
         webView.loadUrl(PANEL_URL);
     }
@@ -243,6 +422,7 @@ public class MainActivity extends Activity {
     }
 
     @Override protected void onDestroy() {
+        vpnPollStop = true;
         if (webView != null) { webView.destroy(); webView = null; }
         super.onDestroy();
     }

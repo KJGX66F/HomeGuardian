@@ -37,6 +37,7 @@ import (
 const (
 	guardianDefaultMixedPort = 17890
 	guardianDefaultCtrlPort  = 19090
+	guardianDefaultDNSPort   = 1053
 	guardianHomeGroup        = "家宽守护"
 	guardianFrontGroup       = "前置自动"
 	guardianFrontTestGroup   = "前置测试"
@@ -95,12 +96,29 @@ type guardianState struct {
 	sysProxyOn              bool
 	takeoverMode            string // sysproxy/tun/port（v21）
 	tunOn                   bool
+	vpnWant                 bool               // v31 安卓：要 Java 壳弹 VPN 权限建 TUN（接管存续期间保持 true，Java 轮询拆除）
+	vpnOn                   bool               // v32 安卓：全机接管真实状态（真流量验证通过才 true）
+	vpnPhase                string             // v32 安卓接管阶段人话（请求权限/建TUN/重启内核/验证/已开启/已回退）
+	vpnVerified             bool               // v32 TUN 真流量验证结果
+	opCancel                chan struct{}      // v32 取消正在进行的开启/接管（断开/退出不等 opMu）
+	opCtx                   context.Context    // v33 连接全程 context（90秒预算，断开/退出取消）
+	opCancelFn              context.CancelFunc // v33 取消当前连接 context
+	opGen                   int64              // v36 连接轮次：断开/重连递增，旧流程收尾不许动新一轮状态
+	opActive                bool               // v37 有连接流程在跑（旧流程没完全退出前不换 context）
+	opPending               []queuedConnectOp  // v37 断开后立刻重连先排队，旧流程退出后自动启动
+	exiting                 bool               // v32 完整退出中
+	kernelTunOn             bool               // v31 安卓：当前内核进程已带 TUN fd 启动
+	tunFd                   *os.File           // v31 安卓：VpnService 传来的 TUN fd 副本
 	modeNote                string
 	country                 string
 	backups                 []string
 	failovers               int
 	failStreak              int
 	lastProbeOK             bool
+	lastProbeError          string   // v38 最近探活失败原因（目标+错误类型），进状态/BUG报告
+	lastProbeTarget         string   // v38 最近探活成功的目标
+	probeDiag               []string // v39 探活诊断（端点/协议/目标/耗时/错误），进状态与BUG报告
+	warpProto               string   // v39 当前端点协议 H3/H2（数据面哪种通）
 	lastError               string
 	startedAt               time.Time
 	cmd                     *exec.Cmd
@@ -130,18 +148,22 @@ var guardian = &guardianState{}
 // 所有引用走 mixedPort()/ctrlPort()，不要再写死常量。
 var guardianMixedPortVar atomic.Int32
 var guardianCtrlPortVar atomic.Int32
+var guardianDNSPortVar atomic.Int32
 
 func init() {
 	guardianMixedPortVar.Store(guardianDefaultMixedPort)
 	guardianCtrlPortVar.Store(guardianDefaultCtrlPort)
+	guardianDNSPortVar.Store(guardianDefaultDNSPort)
 }
 
-func mixedPort() int { return int(guardianMixedPortVar.Load()) }
-func ctrlPort() int  { return int(guardianCtrlPortVar.Load()) }
+func mixedPort() int       { return int(guardianMixedPortVar.Load()) }
+func ctrlPort() int        { return int(guardianCtrlPortVar.Load()) }
+func guardianDNSPort() int { return int(guardianDNSPortVar.Load()) }
 
-func setGuardianPorts(mixed, ctrl int) {
+func setGuardianPorts(mixed, ctrl, dns int) {
 	guardianMixedPortVar.Store(int32(mixed))
 	guardianCtrlPortVar.Store(int32(ctrl))
+	guardianDNSPortVar.Store(int32(dns))
 }
 
 func portFree(port int) bool {
@@ -162,28 +184,57 @@ func pickFreePort(start, exclude int) int {
 	return start
 }
 
+// udpPortFree v58：DNS 是 UDP 监听，TCP 探测查不到占用（真机 1053 被
+// 旧内核孤儿占住，DNS 起不来、Google 解析失败连接重置）。
+func udpPortFree(port int) bool {
+	conn, err := net.ListenPacket("udp", net.JoinHostPort("127.0.0.1", strconv.Itoa(port)))
+	if err != nil {
+		return false
+	}
+	conn.Close()
+	return true
+}
+
+func pickFreeUDPPort(start int) int {
+	for p := start; p < start+200 && p < 65535; p++ {
+		if udpPortFree(p) {
+			return p
+		}
+	}
+	return start
+}
+
 // ensureGuardianPorts 启动内核前确保端口可用：默认端口被占时先尝试结束
 // 自家旧 mihomo 孤儿进程，杀不掉/识别不了就成对换空闲端口。
 // 返回给面板看的人话说明（空 = 一切正常）。
 func ensureGuardianPorts() string {
-	mixed, ctrl := guardianDefaultMixedPort, guardianDefaultCtrlPort
-	if portFree(mixed) && portFree(ctrl) {
-		setGuardianPorts(mixed, ctrl)
+	mixed, ctrl, dns := guardianDefaultMixedPort, guardianDefaultCtrlPort, guardianDefaultDNSPort
+	allFree := func() bool { return portFree(mixed) && portFree(ctrl) && udpPortFree(dns) }
+	if allFree() {
+		setGuardianPorts(mixed, ctrl, dns)
 		return ""
 	}
-	if killOrphanKernelOnPorts([]int{mixed, ctrl}) {
+	if killOrphanKernelOnPorts([]int{mixed, ctrl, dns}) {
 		for i := 0; i < 20; i++ {
-			if portFree(mixed) && portFree(ctrl) {
-				setGuardianPorts(mixed, ctrl)
+			if allFree() {
+				setGuardianPorts(mixed, ctrl, dns)
 				return "旧版程序还占着端口，已自动清理旧内核，端口恢复正常"
 			}
 			time.Sleep(150 * time.Millisecond)
 		}
 	}
-	newMixed := pickFreePort(mixed+1, ctrl)
-	newCtrl := pickFreePort(ctrl+1, newMixed)
-	setGuardianPorts(newMixed, newCtrl)
-	return fmt.Sprintf("旧版程序还占着端口 %d/%d 且没能自动清理，已换到新端口 %d/%d，不影响使用", mixed, ctrl, newMixed, newCtrl)
+	newMixed, newCtrl, newDNS := mixed, ctrl, dns
+	if !portFree(mixed) {
+		newMixed = pickFreePort(mixed+1, ctrl)
+	}
+	if !portFree(ctrl) {
+		newCtrl = pickFreePort(ctrl+1, newMixed)
+	}
+	if !udpPortFree(dns) {
+		newDNS = pickFreeUDPPort(dns + 1)
+	}
+	setGuardianPorts(newMixed, newCtrl, newDNS)
+	return fmt.Sprintf("旧版程序还占着端口且没能自动清理，已换到新端口（混合 %d / 控制 %d / DNS %d），不影响使用", newMixed, newCtrl, newDNS)
 }
 
 // cleanKernelCache 清理内核缓存文件：旧孤儿锁着 cache.db 会让新内核报
@@ -278,8 +329,7 @@ func detectLocalProxyFronts() []frontProxy {
 			ch <- hit{p}
 		}(p)
 	}
-	wg.Wait()
-	close(ch)
+	go func() { wg.Wait(); close(ch) }()
 	var found []int
 	for h := range ch {
 		found = append(found, h.port)
@@ -503,7 +553,7 @@ func buildHomeEntriesPref(cc string, limit int, preferredIP string) []homeEntry 
 func buildGuardianYAML(masque []frontProxy, alt []frontProxy, home []homeEntry, secret string) string {
 	front := append(append([]frontProxy{}, masque...), alt...)
 	var b strings.Builder
-	fmt.Fprintf(&b, "mixed-port: %d\nallow-lan: false\nmode: rule\nipv6: true\nlog-level: debug\n", mixedPort())
+	fmt.Fprintf(&b, "mixed-port: %d\nallow-lan: false\nmode: rule\nipv6: true\nlog-level: warning\nfind-process-mode: off\nsniffer:\n  enable: false\n", mixedPort()) // v55 减负
 	fmt.Fprintf(&b, "external-controller: 127.0.0.1:%d\nsecret: %q\n", ctrlPort(), secret)
 	b.WriteString("profile:\n  store-selected: false\n  store-fake-ip: false\n")
 	b.WriteString(tunYAMLBlock())
@@ -538,6 +588,7 @@ func buildGuardianYAML(masque []frontProxy, alt []frontProxy, home []homeEntry, 
 	}
 	b.WriteString("proxy-groups:\n")
 	group(guardianWarpGroup, names(masque))
+	// v56 回v29基线：纯WARP单端点出口，不聚合（聚合实测拖速）
 	group(guardianFrontGroup, names(front))
 	group(guardianFrontTestGroup, names(front))
 	group(guardianHomeGroup, homeNames)
@@ -556,7 +607,17 @@ func buildGuardianYAML(masque []frontProxy, alt []frontProxy, home []homeEntry, 
 // 大小 >1MB 就永不重释，缓存损坏/被杀毒改动/释放写一半都会启动即崩且不自愈。
 // 现在：带版本号的新文件名绕开旧缓存 + 释放到临时文件、fsync、SHA-256 校验、
 // 原子改名；启动冒烟（-v）或配置预检（-t）崩溃时自动删掉重释再试一次。
+// externalKernelPath 安卓壳通过环境变量传入的内核路径（v30）：内核以
+// libmihomo.so 随 APK 装进 nativeLibraryDir，那是安卓允许执行的位置；
+// 从 App 数据目录释放执行会被 SELinux 拒（真机 permission denied）。
+func externalKernelPath() string {
+	return strings.TrimSpace(os.Getenv("HG_KERNEL_PATH"))
+}
+
 func kernelPath() string {
+	if p := externalKernelPath(); p != "" {
+		return p
+	}
 	// 带 compatible 后缀绕开 v14 的 v3 内核缓存（真机启动即崩那份）
 	name := "mihomo-" + mihomoVersion + "-compatible"
 	if runtime.GOOS == "windows" {
@@ -652,6 +713,17 @@ func extractKernelZip(data []byte, kp string) error {
 
 func ensureKernel() error {
 	kp := kernelPath()
+	if externalKernelPath() != "" {
+		// 外置内核随 APK 安装、只读：只查存在与大小，绝不释放/删除/重写
+		st, err := os.Stat(kp)
+		if err != nil {
+			return fmt.Errorf("内置内核不见了（%s）：请覆盖安装最新版 APK 后再试", kp)
+		}
+		if st.Size() <= 1<<20 {
+			return fmt.Errorf("内置内核文件异常（%s 只有 %d 字节）：请覆盖安装最新版 APK 后再试", kp, st.Size())
+		}
+		return nil
+	}
 	if kernelIntact(kp) {
 		return nil
 	}
@@ -724,6 +796,9 @@ func runKernelOnce(args ...string) (string, error) {
 		if attempt == 1 {
 			return string(out), kernelCrashError(err)
 		}
+		if externalKernelPath() != "" {
+			return string(out), fmt.Errorf("内核启动失败（%v）：请覆盖安装最新版 APK 后再试", err)
+		}
 		// 崩溃自愈：缓存内核可能损坏/被改动，删掉重新释放再试
 		os.Remove(kernelPath())
 		if e := ensureKernel(); e != nil {
@@ -733,8 +808,36 @@ func runKernelOnce(args ...string) (string, error) {
 	return "", fmt.Errorf("内核运行失败")
 }
 
+// runKernelPrecheck 配置预检（v31）：安卓带 TUN fd 时把 fd 作为 fd 3
+// 附上再跑 -t，避免配置里 file-descriptor: 3 在预检进程里无效。
+func runKernelPrecheck(cfgPath string) (string, error) {
+	guardian.mu.Lock()
+	tunFd := guardian.tunFd
+	guardian.mu.Unlock()
+	if tunFd == nil {
+		return runKernelOnce("-t", "-d", guardianDir(), "-f", cfgPath)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, kernelPath(), "-t", "-d", guardianDir(), "-f", cfgPath)
+	applyHidden(cmd)
+	cmd.ExtraFiles = []*os.File{tunFd}
+	out, err := cmd.CombinedOutput()
+	return string(out), err
+}
+
 // ---------- external-controller API ----------
 func (g *guardianState) ctrl(method, path string, body any) (int, []byte, error) {
+	return g.ctrlCtx(currentOpContext(), method, path, body)
+}
+
+// ctrlBackground 不挂连接 context 的控制请求（断开后切回出口等收尾动作，
+// 连接 context 已取消时也要发得出，且不清除它防旧流程复活）。
+func (g *guardianState) ctrlBackground(method, path string, body any) (int, []byte, error) {
+	return g.ctrlCtx(context.Background(), method, path, body)
+}
+
+func (g *guardianState) ctrlCtx(parent context.Context, method, path string, body any) (int, []byte, error) {
 	var rdr io.Reader
 	if body != nil {
 		b, _ := json.Marshal(body)
@@ -746,7 +849,23 @@ func (g *guardianState) ctrl(method, path string, body any) (int, []byte, error)
 	}
 	req.Header.Set("Authorization", "Bearer "+g.ctrlSecret)
 	req.Header.Set("Content-Type", "application/json")
-	c := &http.Client{Timeout: 35 * time.Second}
+	// v33：控制接口挂连接 context + 8 秒硬超时（delay 测速单独放宽），
+	// 断开/退出立刻打断，不再单次干等 35 秒。
+	timeout := ctrlTimeout
+	if strings.Contains(path, "/delay?") {
+		// v37：delay API 的 timeout 参数就是单端点上限，HTTP 层只多给
+		// 1.5 秒余量。旧版固定 15 秒，死端点能把竞速拖到远超测速超时。
+		timeout = 15 * time.Second
+		if u, err := url.Parse(path); err == nil {
+			if ms, err := strconv.Atoi(u.Query().Get("timeout")); err == nil && ms > 0 {
+				timeout = time.Duration(ms)*time.Millisecond + 1500*time.Millisecond
+			}
+		}
+	}
+	ctx, cancel := context.WithTimeout(parent, timeout)
+	defer cancel()
+	req = req.WithContext(ctx)
+	c := &http.Client{Timeout: timeout}
 	resp, err := c.Do(req)
 	if err != nil {
 		return 0, nil, err
@@ -784,7 +903,7 @@ func (g *guardianState) delayTest(name string) (int, error) {
 }
 
 func (g *guardianState) delayTestTimeout(name string, timeoutMs int) (int, error) {
-	q := url.Values{"timeout": {strconv.Itoa(timeoutMs)}, "url": {"http://www.gstatic.com/generate_204"}}
+	q := url.Values{"timeout": {strconv.Itoa(timeoutMs)}, "url": {traceURL}}
 	code, b, err := g.ctrl("GET", "/proxies/"+url.PathEscape(name)+"/delay?"+q.Encode(), nil)
 	if err != nil {
 		return 0, err
@@ -801,29 +920,76 @@ func (g *guardianState) delayTestTimeout(name string, timeoutMs int) (int, error
 	return j.Delay, nil
 }
 
-// probeOnce 经 mixed-port 发真流量请求，确认当前链路能转发
-func probeOnce() bool {
+// probeOnce 见 guardian_probe.go（v38 多目标并行探活）。
+
+func fetchExitIP() string { return fetchExitIPCtx(currentOpContext()) }
+
+// fetchExitIPBackground 断开收尾测出口用，不挂已取消的连接 context。
+func fetchExitIPBackground() string { return fetchExitIPCtx(context.Background()) }
+
+func fetchExitIPCtx(parent context.Context) string {
+	// v40：出口 IP 改 IP 直连 trace，不查域名（api.ipify.org 的
+	// DNS 在用户网络被污染，测出口永远测不到）。1.1.1.1 不通试
+	// 1.0.0.1，各分一半超时。
 	proxyURL := &url.URL{Scheme: "http", Host: net.JoinHostPort("127.0.0.1", strconv.Itoa(mixedPort()))}
-	c := &http.Client{Timeout: 12 * time.Second, Transport: &http.Transport{Proxy: http.ProxyURL(proxyURL)}}
-	resp, err := c.Get("http://www.gstatic.com/generate_204")
-	if err != nil {
-		return false
+	for _, target := range []string{traceURL, traceURLBackup} {
+		ctx, cancel := context.WithTimeout(parent, exitIPTimeout/2)
+		c := &http.Client{Transport: &http.Transport{Proxy: http.ProxyURL(proxyURL), DisableKeepAlives: true}}
+		req, _ := http.NewRequestWithContext(ctx, "GET", target, nil)
+		resp, err := c.Do(req)
+		if err != nil {
+			cancel()
+			continue
+		}
+		b, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
+		resp.Body.Close()
+		cancel()
+		if ip, _ := parseTrace(string(b)); ip != "" {
+			return ip
+		}
 	}
-	defer resp.Body.Close()
-	io.Copy(io.Discard, resp.Body)
-	return resp.StatusCode == 204 || resp.StatusCode == 200
+	return ""
 }
 
-func fetchExitIP() string {
-	proxyURL := &url.URL{Scheme: "http", Host: net.JoinHostPort("127.0.0.1", strconv.Itoa(mixedPort()))}
-	c := &http.Client{Timeout: 12 * time.Second, Transport: &http.Transport{Proxy: http.ProxyURL(proxyURL)}}
-	resp, err := c.Get("https://api.ipify.org")
-	if err != nil {
-		return ""
+// measureWarpExitIPAsync v35：出口 IP 后台测。连接成功后异步测，
+// 测到才填面板；失败重试一次仍失败就留空（面板显示未测），绝不
+// 把已连通状态拖回失败。写回前校验仍是同一端点且连接还开着，
+// 断开/换端点后旧结果不许复活/串写。
+func measureWarpExitIPAsync(front string) {
+	for attempt := 0; attempt < 2; attempt++ {
+		if attempt > 0 {
+			time.Sleep(3 * time.Second)
+		}
+		ip := fetchExitIPBackground()
+		if ip == "" {
+			continue
+		}
+		guardian.mu.Lock()
+		if guardian.warpOn && guardian.warpFront == front {
+			guardian.warpExitIP = ip
+		}
+		guardian.mu.Unlock()
+		return
 	}
-	defer resp.Body.Close()
-	b, _ := io.ReadAll(io.LimitReader(resp.Body, 64))
-	return strings.TrimSpace(string(b))
+}
+
+// measureHomeExitIPAsync 同上，家宽出口后台测。
+func measureHomeExitIPAsync(home string) {
+	for attempt := 0; attempt < 2; attempt++ {
+		if attempt > 0 {
+			time.Sleep(3 * time.Second)
+		}
+		ip := fetchExitIPBackground()
+		if ip == "" {
+			continue
+		}
+		guardian.mu.Lock()
+		if guardian.homeOn && guardian.currentHome == home {
+			guardian.exitIP = ip
+		}
+		guardian.mu.Unlock()
+		return
+	}
 }
 
 // ---------- 双连接生命周期（v17，用户定版） ----------
@@ -849,6 +1015,17 @@ func (g *guardianState) switchWarp(name string) error {
 
 func (g *guardianState) switchExit(name string) error {
 	return g.switchGroup(guardianExitGroup, name)
+}
+
+func (g *guardianState) switchExitBackground(name string) error {
+	code, _, err := g.ctrlBackground("PUT", "/proxies/"+url.PathEscape(guardianExitGroup), map[string]string{"name": name})
+	if err != nil {
+		return err
+	}
+	if code >= 300 {
+		return fmt.Errorf("切换 %s HTTP %d", guardianExitGroup, code)
+	}
+	return nil
 }
 
 // startKernelLocked 确保内核在跑且配置含所需家宽国家。opMu 必须已持有。
@@ -915,6 +1092,56 @@ func startKernelLocked(cc string, needHome bool, which string, pref ...string) e
 	guardian.mu.Lock()
 	guardian.homeSuggestCC = ""
 	guardian.mu.Unlock()
+	return spawnKernelLocked(masque, alt, home, cc, "", "", needHome, which)
+}
+
+// kernelPortConnectable v43：TCP 能连上即端口已监听（单次 400ms 上限）。
+func kernelPortConnectable(port int) bool {
+	c, err := net.DialTimeout("tcp", net.JoinHostPort("127.0.0.1", strconv.Itoa(port)), 400*time.Millisecond)
+	if err != nil {
+		return false
+	}
+	c.Close()
+	return true
+}
+
+// waitKernelReady v43：轮询 check，任一端口可连即就绪；硬超时到点
+// 立刻返回未就绪（不再 40×8 秒叠加）；ctx 取消/内核退出立刻返回。
+func waitKernelReady(ctx context.Context, timeout time.Duration, check func() (bool, string), exited func() string) (bool, string) {
+	deadline := time.Now().Add(timeout)
+	for {
+		if ok, via := check(); ok {
+			return true, via
+		}
+		if exited != nil && exited() != "" {
+			return false, "内核已退出:" + exited()
+		}
+		if ctx != nil && ctx.Err() != nil {
+			return false, "已取消"
+		}
+		if !time.Now().Before(deadline) {
+			return false, "超时"
+		}
+		wait := 200 * time.Millisecond
+		if remain := time.Until(deadline); remain < wait {
+			wait = remain
+		}
+		if ctx != nil {
+			select {
+			case <-time.After(wait):
+			case <-ctx.Done():
+				return false, "已取消"
+			}
+		} else {
+			time.Sleep(wait)
+		}
+	}
+}
+
+// spawnKernelLocked 用给定池子写配置并启动内核、等 API 就绪（v32 抽取）：
+// 完整启动与安卓接管快速重启共用；接管重启复用已验证池子，不重拉
+// 端点池/家宽列表，TUN 黑洞窗口压到最短。opMu 已持有、内核未在跑。
+func spawnKernelLocked(masque, alt []frontProxy, home []homeEntry, cc, warpFrontSel, currentHomeSel string, needHome bool, which string) error {
 	secretBytes := make([]byte, 16)
 	rand.Read(secretBytes)
 	secret := hex.EncodeToString(secretBytes)
@@ -923,7 +1150,17 @@ func startKernelLocked(cc string, needHome bool, which string, pref ...string) e
 	if err := os.WriteFile(cfgPath, []byte(cfg), 0o600); err != nil {
 		return err
 	}
-	if out, err := runKernelOnce("-t", "-d", guardianDir(), "-f", cfgPath); err != nil {
+	// v32：带 TUN fd 时不跑预检——预检进程碰 fd 可能扰乱 TUN 状态，
+	// 且接管窗口要压短；配置由同一生成器产出，启动后 API 回读验证。
+	guardian.mu.Lock()
+	hasTunFd := guardian.tunFd != nil
+	guardian.mu.Unlock()
+	if out, err := func() (string, error) {
+		if hasTunFd {
+			return "", nil
+		}
+		return runKernelPrecheck(cfgPath)
+	}(); err != nil {
 		if strings.Contains(err.Error(), "启动即崩溃") {
 			return err
 		}
@@ -932,6 +1169,14 @@ func startKernelLocked(cc string, needHome bool, which string, pref ...string) e
 	setStartProgress(which, 30, "正在启动内核…")
 	cmd := exec.Command(kernelPath(), "-d", guardianDir(), "-f", cfgPath)
 	applyHidden(cmd)
+	// v31 安卓全机接管：TUN fd 作为子进程 fd 3 继承，配置
+	// tun.file-descriptor: 3 由内核接管 VpnService 的 TUN。
+	guardian.mu.Lock()
+	tunFd := guardian.tunFd
+	guardian.mu.Unlock()
+	if tunFd != nil {
+		cmd.ExtraFiles = []*os.File{tunFd}
+	}
 	// v29 本机零日志：默认日志只进内存不写文件；诊断模式才同时落盘
 	logFile, err := kernelLogWriter()
 	if err != nil {
@@ -968,6 +1213,7 @@ func startKernelLocked(cc string, needHome bool, which string, pref ...string) e
 
 	guardian.mu.Lock()
 	guardian.running = true
+	guardian.kernelTunOn = tunFd != nil
 	guardian.lastMasque, guardian.lastAlt, guardian.lastHome = masque, alt, home
 	guardian.kernelExit = ""
 	guardian.cmd = cmd
@@ -1003,21 +1249,35 @@ func startKernelLocked(cc string, needHome bool, which string, pref ...string) e
 	guardian.mu.Unlock()
 
 	setStartProgress(which, 38, "内核启动中，等它就绪…")
-	// 等内核 API 就绪；起不来明确报内核问题，不接管代理、不怪前置
-	ready := false
-	for i := 0; i < 40; i++ {
-		if code, _, err := guardian.ctrl("GET", "/version", nil); err == nil && code == 200 {
-			ready = true
-			break
-		}
-		guardian.mu.Lock()
-		exited := guardian.kernelExit
-		guardian.mu.Unlock()
-		if exited != "" {
-			break
-		}
-		time.Sleep(500 * time.Millisecond)
+	// v43 就绪判断修复：真机 v42 内核日志已 Mixed proxy listening，
+	// 界面却卡 38% 三分钟。根因：旧版只认控制 API GET /version==200，
+	// 单次 ctrl 超时 8 秒 × 循环 40 次，最长可等约 340 秒；API 不回
+	// （或回非 200）时混合端口明明已监听也不算就绪。
+	// 新标准：混合端口或控制端口任一 TCP 可连即就绪，整体硬超时
+	// kernelReadyTimeout(10秒)，超时人话报错带诊断，不卡 38%。
+	ready, readyVia := waitKernelReady(currentOpContext(), kernelReadyTimeout,
+		func() (bool, string) {
+			if kernelPortConnectable(mixedPort()) {
+				return true, fmt.Sprintf("混合端口127.0.0.1:%d可连", mixedPort())
+			}
+			if kernelPortConnectable(ctrlPort()) {
+				return true, fmt.Sprintf("控制端口127.0.0.1:%d可连", ctrlPort())
+			}
+			return false, ""
+		},
+		func() string {
+			guardian.mu.Lock()
+			defer guardian.mu.Unlock()
+			return guardian.kernelExit
+		})
+	if err := opErr(); err != nil && !ready {
+		stopKernelLocked()
+		return err
 	}
+	guardian.mu.Lock()
+	guardian.probeDiag = append(guardian.probeDiag,
+		fmt.Sprintf("v43内核就绪 ready=%v via=%s mixed=%d ctrl=%d", ready, readyVia, mixedPort(), ctrlPort()))
+	guardian.mu.Unlock()
 	if !ready {
 		guardian.mu.Lock()
 		exited := guardian.kernelExit
@@ -1027,7 +1287,8 @@ func startKernelLocked(cc string, needHome bool, which string, pref ...string) e
 		if strings.Contains(tail, "Only one usage") || strings.Contains(tail, "bind:") {
 			return fmt.Errorf("旧版程序还占着端口，自动清理和换端口都没成功：先点右上角退出程序，或在任务管理器结束 mihomo 进程后再开。内核日志：%s", tail)
 		}
-		return fmt.Errorf("内核未就绪（退出状态：%s）。内核日志：%s", exited, tail)
+		return fmt.Errorf("内核启动超时（%s内混合端口%d/控制端口%d都连不上，退出状态：%s）。点BUG抓取发报告。内核日志：%s",
+			kernelReadyTimeout, mixedPort(), ctrlPort(), exited, tail)
 	}
 	// 重启后恢复①已选端点
 	if warpFront != "" {
@@ -1050,6 +1311,7 @@ func stopKernelLocked() {
 	guardian.cmd = nil
 	guardian.sysProxyOn = false
 	guardian.tunOn = false
+	guardian.kernelTunOn = false
 	guardian.mu.Unlock()
 	if cmd != nil && cmd.Process != nil {
 		cmd.Process.Kill()
@@ -1063,6 +1325,12 @@ func setHomePhase(p string) { setHomeProgress(-1, p) }
 // setWarpProgress 更新连接①进度条（pct<0 只改文字，0–100 改百分比）
 func setWarpProgress(pct int, phase string) {
 	guardian.mu.Lock()
+	// v36：已取消的旧连接流程不许再写进度——真机 v35 点断开后竞速
+	// 回调继续 setWarpProgress(66,测速中…)，面板看着像没断开。
+	if guardian.opCtx != nil && guardian.opCtx.Err() != nil && phase != "" {
+		guardian.mu.Unlock()
+		return
+	}
 	if pct >= 0 {
 		if pct > 100 {
 			pct = 100
@@ -1077,6 +1345,10 @@ func setWarpProgress(pct int, phase string) {
 
 func setHomeProgress(pct int, phase string) {
 	guardian.mu.Lock()
+	if guardian.opCtx != nil && guardian.opCtx.Err() != nil && phase != "" {
+		guardian.mu.Unlock()
+		return
+	}
 	if pct >= 0 {
 		if pct > 100 {
 			pct = 100
@@ -1101,6 +1373,9 @@ func setStartProgress(which string, pct int, phase string) {
 
 // tryUseWarp 切到候选端点并真流量验证，通了才算连上（opMu 已持有）
 func tryUseWarp(a delayRes, homeOn bool, all []delayRes, timeoutMs int) bool {
+	if opErr() != nil {
+		return false
+	}
 	if err := guardian.switchWarp(a.name); err != nil {
 		return false
 	}
@@ -1108,11 +1383,40 @@ func tryUseWarp(a delayRes, homeOn bool, all []delayRes, timeoutMs int) bool {
 	if !homeOn {
 		guardian.switchExit(guardianWarpGroup)
 	}
-	setWarpProgress(88, "端点通了，正在测出口 IP…")
-	if !probeOnce() {
-		return false
+	// v35 简化连接（真机 v30–v34 反复卡 88% 后换思路）：真流量探活
+	// 通过即判定 WARP 通，直接接管。测出口 IP 改后台异步（测到再
+	// 显示、失败不影响已连接），DNS 热重载+再探活+降级重载串行链
+	// 全部移出连接路径——旧链在 88% 后串了测出口 8s、重载 4 个控制
+	// 请求、再探活、降级再重载、接管等待，任一步慢都像卡死，
+	// 进度文案还冻结在 88%。bootstrap DNS（国内+国外普通 UDP）
+	// 本身可用；dnsTunnelReady 只置标志，下次内核启动（安卓 TUN
+	// 重启/重连）时配置自然带 ready DNS，不再热重载打断刚通的链路。
+	// v42 安卓跳过探活直达接管：真机 v41 日志探活 TCP 已匹配出口
+	// 选择[IPv6·H3]拨 1.1.1.1/1.0.0.1/[2606:4700:4700::1001]:443
+	// 但无完成下文、永远卡 88%——探活这关在安卓过不去。竞速延迟
+	// 通即判定可用，直接请求 VPN 权限进 TUN，以 TUN 真流量/自检
+	// 后台验证为准（applyTakeover 内 verifyTunTraffic），失败拆 VPN
+	// 回退换下一条。桌面 Windows 已验证探活可用，保持阻塞探活。
+	if warpProbeBlocking(isAndroid()) {
+		setWarpProgress(88, "端点通了，正在真流量验证…")
+		if pr := probeOnceDetailedFor(a.name); !pr.OK {
+			// v38：失败原因写进状态，快速换下一条端点（最多 3 条），
+			// 不在验证阶段无限卡；全失败时 warpError 带最后探活原因。
+			setWarpProgress(88, fmt.Sprintf("端点 %s 真流量不通（%s），换下一条…", a.name, pr.Err))
+			return false
+		}
+	} else {
+		setWarpProgress(88, "端点通了，正在请求 VPN 权限接管…")
+		guardian.mu.Lock()
+		guardian.probeDiag = append(guardian.probeDiag, fmt.Sprintf(
+			"v42安卓跳过探活直达接管 端点=%s 协议=%s 来源=%s 延迟=%dms",
+			a.name, endpointProto(a.name), endpointSourceLabel(a.name), a.delay))
+		guardian.mu.Unlock()
 	}
-	exitIP := fetchExitIP()
+	if opErr() != nil {
+		return false // 验证期间点了断开，不许再把状态置成已连接
+	}
+	setWarpProgress(90, "正在接管流量…（出口 IP 后台测）")
 	rank := rankEndpoints(all, timeoutMs, a.name)
 	var lines []string
 	for _, it := range rank {
@@ -1128,8 +1432,9 @@ func tryUseWarp(a delayRes, homeOn bool, all []delayRes, timeoutMs int) bool {
 	guardian.mu.Lock()
 	guardian.warpOn = true
 	guardian.warpFront = a.name
+	guardian.warpProto = endpointProto(a.name)
 	guardian.warpDelay = a.delay
-	guardian.warpExitIP = exitIP
+	guardian.warpExitIP = "" // v35：后台测到再填，不阻塞连接
 	guardian.warpError = ""
 	guardian.endpointRank = rank
 	guardian.warpResults = append([]string{fmt.Sprintf("已连通：%s（延迟 %dms，最快推荐）", a.name, a.delay)}, lines...)
@@ -1137,26 +1442,50 @@ func tryUseWarp(a delayRes, homeOn bool, all []delayRes, timeoutMs int) bool {
 	guardian.lastRetest = time.Now()
 	guardian.mu.Unlock()
 	saveLastGood(a.name, a.delay)
-	// v28：隧道真流量已通，才把 DNS 切到 ready 态（国外 UDP 打头、
-	// DoH 后备）并热重载；重载后探活失败就降级普通 UDP 再探，
-	// 绝不让 DNS 配置把刚通的连接拖死。
-	setDNSTunnelReady(true)
-	if reloaded, _ := reloadGuardianConfigLocked(); reloaded && !probeOnce() {
-		degradeDNSLocked()
-		probeOnce()
-	}
+	setDNSTunnelReady(true) // 只置标志，不热重载（v35，见上）
 	if !homeOn {
-		setWarpProgress(96, "正在按接管模式接管流量…")
+		setWarpProgress(92, "正在接管流量…")
 		applyTakeover()
+		// v42 安卓直达接管的最终判定：TUN 验证没过（且不是用户拒
+		// VPN 权限/仅端口模式）说明这条端点数据面死，拆 VPN 已由
+		// applyTakeover 回退完成，这里回滚状态换下一条候选，并把
+		// 协议与 TUN 后流量记进诊断，判断 H3/IPv6 数据面是否死。
+		if isAndroid() && currentTakeoverMode() != takeoverPort {
+			guardian.mu.Lock()
+			verified, phase := guardian.vpnVerified, guardian.vpnPhase
+			guardian.mu.Unlock()
+			up, down := trafficTotals()
+			guardian.mu.Lock()
+			guardian.probeDiag = append(guardian.probeDiag, fmt.Sprintf(
+				"v42接管结果 端点=%s 协议=%s 来源=%s vpnVerified=%v TUN后流量 up=%d down=%d phase=%s",
+				a.name, endpointProto(a.name), endpointSourceLabel(a.name), verified, up, down, phase))
+			guardian.mu.Unlock()
+			if !verified && !strings.Contains(phase, "权限") && !strings.Contains(phase, "拒绝") {
+				guardian.mu.Lock()
+				guardian.warpOn = false
+				guardian.warpError = "全机接管验证没通过（" + phase + "），已拆 VPN 恢复网络，换下一条端点…"
+				guardian.mu.Unlock()
+				setWarpProgress(88, "这条端点接管没通，换下一条…")
+				return false
+			}
+		}
+	}
+	if opErr() != nil {
+		return false
 	}
 	setWarpProgress(100, "WARP 已连通")
+	scheduleDNSReadyReload()          // v53 后台切 DoH 防污染，不阻塞连接
+	go measureWarpExitIPAsync(a.name) // 出口后台测，失败不影响已连接
 	runSelfCheck()
 	return true
 }
 
-// pickWarpLocked v22 并行竞速选延迟最低的端点：自动模式 IPv4+IPv6
-// 一起测（IPv6 全量），第一个成功后只等短窗口收集更快的，死端点超时
-// 不拖连接。手动点选的端点优先尊重；上次最快端点够快（≤800ms）秒连。
+// pickWarpLocked v37 快速连接：H3/H2 从第一波就并行，不再等 H3
+// 48 条全部超时才开 H2；首波只测 16 条多样化候选（优选/IPv6/投稿、
+// IPv4/IPv6、H3/H2 交错），单条 4 秒、首个活端点只等 250ms 就真流量
+// 验证。真机安卓 H3 全失败落 H2 的根因组合：池子过大（v4+v6 各 24
+// 再复制 H3/H2）、IPv6 在安卓网络无全球路由时仍被优先、UDP/QUIC
+// 被运营商/WiFi 丢弃时 H3 只能等超时、旧竞速并发 16 却排 48 条。
 func pickWarpLocked() bool {
 	guardian.mu.Lock()
 	names := append([]string{}, guardian.masqueNames...)
@@ -1172,82 +1501,117 @@ func pickWarpLocked() bool {
 	pref := loadEndpointSetting().ipPref()
 	lg := loadLastGood()
 	lastGood := resolveLastGoodName(names, lg.Name)
-	h3, h2 := planWarpCandidates(names, pref, manual, lastGood)
-	planned := append(append([]string{}, h3...), h2...)
+	ipv6OK := hasGlobalIPv6()
+	planned := planWarpRaceCandidates(names, pref, manual, lastGood, ipv6OK)
 	if len(planned) == 0 {
 		guardian.mu.Lock()
 		guardian.warpError = "当前 IPv4/IPv6 选择下没有端点，换「自动（推荐）」再试"
 		guardian.mu.Unlock()
 		return false
 	}
-	prefLabel := map[string]string{"auto": "自动（IPv4+IPv6 一起测）", "v4": "IPv4", "v6": "IPv6"}[pref]
-	const perTimeoutMs = 8000
-	test := func(n string) (int, error) { return guardian.delayTestTimeout(n, perTimeoutMs) }
-
-	// 手动点选 / 上次最快：先单独快速验证
-	quick := ""
-	if manual != "" {
-		quick = manual
-	} else if lastGood != "" {
+	// 上次成功/手动端点直接真流量秒连，不先测速、不看保存延迟：
+	// 它是这台设备真实通过的路。IPv6 端点在当前网络无全球 IPv6 时跳过。
+	quick := manual
+	if quick == "" {
 		quick = lastGood
 	}
-	quickInPlan := false
-	for _, n := range planned {
-		if n == quick {
-			quickInPlan = true
+	if quick != "" && containsString(planned, quick) {
+		setWarpProgress(55, "正在用上次成功端点秒连…")
+		delay := lg.Delay
+		if manual != "" {
+			delay = 0
 		}
+		if tryUseWarp(delayRes{name: quick, delay: delay}, homeOn, []delayRes{{name: quick, delay: delay}}, 4000) {
+			return true
+		}
+		if opErr() != nil {
+			return false
+		}
+		planned = removeString(planned, quick)
 	}
-	if quick != "" && quickInPlan {
-		// v25 秒连：上次最快端点保存延迟 ≤800ms 时直接拨它验证
-		// （tryUseWarp 真流量探活），不再每次 33 条全测；失效才全池竞速
-		if manual == "" && lg.Delay > 0 && lg.Delay <= 800 {
-			setWarpProgress(60, fmt.Sprintf("上次最快端点 %s（%dms），直接秒连…", quick, lg.Delay))
-			if tryUseWarp(delayRes{name: quick, delay: lg.Delay}, homeOn, []delayRes{{name: quick, delay: lg.Delay}}, perTimeoutMs) {
+	const waveSize = 16
+	var all []delayRes
+	var aliveAll []delayRes // v39 探活全失败时 TUN 兜底候选
+	// v39：最多 3 波。旧版池子近百条可跑 6 波，每波竞速+3 次验证
+	// 叠加几分钟，90 秒预算形同虚设；3 波后进 TUN 兜底/报错。
+	maxPlanned := waveSize * 3
+	if len(planned) > maxPlanned {
+		planned = planned[:maxPlanned]
+	}
+	for waveStart := 0; waveStart < len(planned); waveStart += waveSize {
+		if opErr() != nil {
+			return false
+		}
+		end := waveStart + waveSize
+		if end > len(planned) {
+			end = len(planned)
+		}
+		wave := planned[waveStart:end]
+		timeoutMs := 4000
+		if waveStart > 0 {
+			timeoutMs = 5000
+		}
+		waveNo := waveStart/waveSize + 1
+		setWarpProgress(42, fmt.Sprintf("正在并行连接端点（第 %d 波 H3/H2 一起测，共 %d 条）…", waveNo, len(wave)))
+		alive, waveAll := raceDelay(wave, timeoutMs, 250*time.Millisecond,
+			func(n string) (int, error) { return guardian.delayTestTimeout(n, timeoutMs) },
+			func(done, total, best int) {
+				msg := fmt.Sprintf("正在并行连接端点 第 %d 波 %d/%d 条", waveNo, done, total)
+				if best > 0 {
+					msg += fmt.Sprintf("，目前最快 %dms", best)
+				}
+				setWarpProgress(42+36*done/total, msg+"…")
+			})
+		all = append(all, waveAll...)
+		aliveAll = append(aliveAll, alive...)
+		if opErr() != nil {
+			return false
+		}
+		guardian.mu.Lock()
+		guardian.endpointRank = rankEndpoints(all, timeoutMs, "")
+		guardian.mu.Unlock()
+		// v39 H2/H3 分开验证：交错排序保证两种协议都试到数据面，
+		// 不再 3 条全是同协议、另一种协议根本没机会。
+		// v42 安卓改 H2/投稿优先、IPv6·H3 最后（真机数据面挂起）。
+		tries := interleaveProto(alive)
+		if isAndroid() {
+			tries = androidTryOrder(alive)
+		}
+		if len(tries) > maxWarpVerifyTries {
+			tries = tries[:maxWarpVerifyTries]
+		}
+		for _, a := range tries {
+			if opErr() != nil {
+				return false
+			}
+			if tryUseWarp(a, homeOn, all, timeoutMs) {
 				return true
 			}
 		}
-		setWarpProgress(45, fmt.Sprintf("正在优先测%s端点 %s…", map[bool]string{true: "你选的", false: "上次最快的"}[manual != ""], quick))
-		start := time.Now()
-		if d, err := guardian.delayTestTimeout(quick, 5000); err == nil {
-			a := delayRes{name: quick, delay: d, elapsed: time.Since(start)}
-			if manual != "" || d <= 800 {
-				if tryUseWarp(a, homeOn, []delayRes{a}, perTimeoutMs) {
-					return true
-				}
-			}
+		// 首波有活端点但真流量没通时继续下一波；全死也继续，
+		// 但每波最多约 4–5 秒，不再一口气等 60 条。
+		if waveStart+waveSize >= len(planned) {
+			break
 		}
 	}
-
-	race := func(cands []string, label string) ([]delayRes, []delayRes) {
-		return raceDelay(cands, perTimeoutMs, 2500*time.Millisecond, test, func(done, total, best int) {
-			msg := fmt.Sprintf("正在并行测速 %s 第 %d/%d 条", label, done, total)
-			if best > 0 {
-				msg += fmt.Sprintf("，目前最快 %dms", best)
+	if opErr() != nil {
+		return false
+	}
+	// v39 探活不过不卡死：安卓上延迟通但探活数据面不通时，仍进
+	// 接管用 TUN 真流量做最终验证（H3、H2 各一条），通即成功。
+	if isAndroid() && !homeOn && len(aliveAll) > 0 && opRemaining() > 20*time.Second {
+		for _, a := range interleaveProto(aliveAll)[:min(2, len(aliveAll))] {
+			if tryWarpTunFallback(a, all) {
+				return true
 			}
-			setWarpProgress(42+36*done/total, msg+"…")
-		})
-	}
-	setWarpProgress(42, fmt.Sprintf("正在加载%s端点列表并并行测速（共 %d 条）…", prefLabel, len(planned)))
-	alive, all := race(h3, "H3端点")
-	// H3 全挂或最快也太慢（>1500ms）时，H2 兜底一起比
-	if (len(alive) == 0 || alive[0].delay > 1500) && len(h2) > 0 {
-		alive2, all2 := race(h2, "H2兜底端点")
-		alive = append(alive, alive2...)
-		all = append(all, all2...)
-		sort.Slice(alive, func(i, j int) bool { return alive[i].delay < alive[j].delay })
-	}
-	// 实时把推荐列表给面板
-	guardian.mu.Lock()
-	guardian.endpointRank = rankEndpoints(all, perTimeoutMs, "")
-	guardian.mu.Unlock()
-	for _, a := range alive {
-		if tryUseWarp(a, homeOn, all, perTimeoutMs) {
-			return true
+			if opErr() != nil {
+				return false
+			}
 		}
 	}
 	setWarpProgress(92, "端点没测通，正在逐条真拨号诊断…")
 	results := guardian.diagnoseFronts(planned)
-	rank := rankEndpoints(all, perTimeoutMs, "")
+	rank := rankEndpoints(all, 4000, "")
 	var lines []string
 	for _, it := range rank {
 		lines = append(lines, it.Name+"："+it.Note)
@@ -1257,8 +1621,30 @@ func pickWarpLocked() bool {
 	guardian.warpResults = append(lines, results...)
 	guardian.frontResults = guardian.warpResults
 	guardian.warpError = "WARP 端点全部连不上（系统代理未接管，网络不受影响）。先点首页「一键修复」或 WARP 页「刷新端点并测速」换推荐端点；还不行就导入备份密钥/usque-app 里能连的账户验证，或先开本地 VPN/机场加速。逐条诊断看下方。"
+	if guardian.lastProbeError != "" {
+		guardian.warpError += "最后探活失败：" + guardian.lastProbeError + "。点 BUG 抓取把报告发给维护者。"
+	}
 	guardian.mu.Unlock()
 	return false
+}
+
+func containsString(list []string, want string) bool {
+	for _, s := range list {
+		if s == want {
+			return true
+		}
+	}
+	return false
+}
+
+func removeString(list []string, drop string) []string {
+	out := list[:0]
+	for _, s := range list {
+		if s != drop {
+			out = append(out, s)
+		}
+	}
+	return out
 }
 
 // retestWarpCandidates 连上后定期复测候选端点，明显更快的不断链切换
@@ -1321,7 +1707,7 @@ func retestWarpCandidates() {
 	guardian.warpFront = best.name
 	guardian.warpDelay = best.delay
 	if exitIP != "" {
-		guardian.warpExitIP = exitIP
+		guardian.warpExitIP = "" // v35：后台测到再填，不阻塞连接
 	}
 	guardian.endpointRank = rankEndpoints(all, 6000, best.name)
 	guardian.warpResults = append([]string{fmt.Sprintf("已自动切换到更快端点：%s（%dms → %dms）", best.name, curDelay, best.delay)}, guardian.warpResults...)
@@ -1333,8 +1719,14 @@ func retestWarpCandidates() {
 
 // warpStart 开启连接①（纯 WARP，可单独使用）
 func warpStart() error {
+	opCtx := ensureConnectOp()
+	opGen := currentOpGen()
+	defer endConnectOpFor(opCtx)
 	guardian.opMu.Lock()
 	defer guardian.opMu.Unlock()
+	if err := opErr(); err != nil {
+		return err // 还没开始就被断开/退出取消，不连
+	}
 	guardian.mu.Lock()
 	if guardian.warpOn {
 		guardian.mu.Unlock()
@@ -1345,6 +1737,11 @@ func warpStart() error {
 	cc := guardian.country
 	guardian.mu.Unlock()
 	defer func() {
+		// v36：只清自己这一轮；断开后立刻重连时旧流程收尾不许
+		// 把新一轮的 starting/phase 清掉。
+		if currentOpGen() != opGen {
+			return
+		}
 		guardian.mu.Lock()
 		guardian.warpStarting = false
 		guardian.warpPhase = ""
@@ -1352,6 +1749,18 @@ func warpStart() error {
 	}()
 	if cc == "" {
 		cc = "JP"
+	}
+	// v44 安卓连接层换 usque 引擎进进程，TUN fd 直交，不再起 Mihomo
+	// 外部进程/混合端口探活。电脑版保持 Mihomo 路线不动。
+	if isAndroid() {
+		setWarpProgress(5, "正在准备 usque 引擎与端点池…")
+		if err := androidWarpStart(); err != nil {
+			guardian.mu.Lock()
+			guardian.warpError = err.Error()
+			guardian.mu.Unlock()
+			return err
+		}
+		return nil
 	}
 	setWarpProgress(5, "正在准备内核与端点池…")
 	if err := startKernelLocked(cc, false, "warp"); err != nil {
@@ -1366,29 +1775,25 @@ func warpStart() error {
 		guardian.mu.Unlock()
 		if !homeOn {
 			stopKernelLocked()
-			sysProxyRestore()
+			releaseTakeover()
+		}
+		if err := opErr(); err != nil {
+			guardian.mu.Lock()
+			if err == errOpTimeout {
+				guardian.warpError = err.Error()
+			}
+			guardian.mu.Unlock()
+			return err
 		}
 		return fmt.Errorf("WARP 端点全部连不上")
 	}
 	return nil
 }
 
-// warpStop 关闭连接①；②自动停，系统代理恢复，内核退出
+// warpStop 关闭连接①；②自动停，系统代理恢复，内核退出。
+// v33：不等 opMu，连接中点断开立刻生效（forceStopAll）。
 func warpStop() {
-	guardian.opMu.Lock()
-	defer guardian.opMu.Unlock()
-	guardian.mu.Lock()
-	guardian.warpOn = false
-	guardian.homeOn = false
-	guardian.warpExitIP = ""
-	guardian.exitIP = ""
-	guardian.lastProbeOK = false
-	guardian.backups = nil
-	guardian.selfCheckAutoRepairDone = false
-	guardian.mu.Unlock()
-	setDNSTunnelReady(false)
-	releaseTakeover()
-	stopKernelLocked()
+	forceStopAll()
 }
 
 // homeStart 开启连接②（住宅守护）：①已通，或有本地代理/机场前置时可开
@@ -1399,8 +1804,19 @@ func homeStart(cc string, pinned bool, pref ...string) error {
 	if len(pref) > 0 {
 		prefIP = pref[0]
 	}
+	opCtx := ensureConnectOp()
+	opGen := currentOpGen()
+	defer endConnectOpFor(opCtx)
 	guardian.opMu.Lock()
 	defer guardian.opMu.Unlock()
+	if err := opErr(); err != nil {
+		return err
+	}
+	// v47 安卓住宅链式已接通：经 WARP 隧道拨家宽 OpenVPN。
+	// 电脑版住宅守护（Mihomo）不受影响。
+	if isAndroid() {
+		return androidHomeStart(cc, pinned, prefIP)
+	}
 	guardian.mu.Lock()
 	if guardian.homeOn {
 		same := guardian.country == cc
@@ -1418,6 +1834,9 @@ func homeStart(cc string, pinned bool, pref ...string) error {
 	guardian.preferredHomeIP = prefIP
 	guardian.mu.Unlock()
 	defer func() {
+		if currentOpGen() != opGen {
+			return
+		}
 		guardian.mu.Lock()
 		guardian.homeStarting = false
 		guardian.homePhase = ""
@@ -1439,6 +1858,9 @@ func homeStart(cc string, pinned bool, pref ...string) error {
 	}
 	var lastErr error
 	for i, tryCC := range attempts {
+		if err := opErr(); err != nil {
+			return err
+		}
 		if i > 0 {
 			note := fmt.Sprintf("%s节点全拨不通，已自动换到%s继续拨…", countryLabel(cc), countryLabel(tryCC))
 			guardian.mu.Lock()
@@ -1552,6 +1974,8 @@ func pickHomeLocked() bool {
 	deadline := time.After(50 * time.Second)
 	for done < len(names) {
 		select {
+		case <-currentOpContext().Done():
+			return false
 		case r := <-ch:
 			done++
 			pct := 60 + done*25/len(names)
@@ -1576,9 +2000,9 @@ func pickHomeLocked() bool {
 			if err := guardian.switchExit(guardianHomeGroup); err != nil {
 				continue
 			}
-			setHomeProgress(88, "家宽拨通了，正在测出口 IP…")
-			if !probeOnce() {
-				lines = append(lines, r.name+"：拨号通但真流量不通，换下一条")
+			setHomeProgress(88, "家宽拨通了，正在真流量验证…")
+			if pr := probeOnceDetailed(); !pr.OK {
+				lines = append(lines, r.name+"：拨号通但真流量不通（"+pr.Err+"），换下一条")
 				guardian.mu.Lock()
 				guardian.homeRank = append([]string{}, lines...)
 				guardian.mu.Unlock()
@@ -1598,14 +2022,13 @@ func pickHomeLocked() bool {
 			guardian.lastError = ""
 			guardian.failStreak = 0
 			guardian.mu.Unlock()
-			setHomeProgress(96, "正在按接管模式接管流量…")
-			applyTakeover()
-			if ip := fetchExitIP(); ip != "" {
-				guardian.mu.Lock()
-				guardian.exitIP = ip
-				guardian.mu.Unlock()
+			if opErr() != nil {
+				return false
 			}
+			setHomeProgress(92, "家宽已通，正在接管流量…（出口 IP 后台测）")
+			applyTakeover()
 			setHomeProgress(100, "住宅守护已连通")
+			go measureHomeExitIPAsync(r.name) // v35：出口后台测，不阻塞连接
 			// 预热备用后台补：只留真通的，不阻塞连接
 			go guardian.refillBackups(r.name)
 			runSelfCheck()
@@ -1633,38 +2056,57 @@ func classifyHomeFailure(r delayRes) string {
 
 // homeStop 关闭连接②；①开着则出口切回 WARP，①没开则停内核恢复代理
 func homeStop() {
-	guardian.opMu.Lock()
-	defer guardian.opMu.Unlock()
+	// v33：连接中点断开立刻生效，不等 opMu。
+	cancelPendingOps()
+	if isAndroid() {
+		// v47：只拆住宅链回纯 WARP，连接①不断。
+		stopAndroidHome()
+		guardian.mu.Lock()
+		guardian.homeOn = false
+		guardian.homeStarting = false
+		guardian.homePhase = ""
+		guardian.homePct = 0
+		guardian.exitIP = ""
+		guardian.backups = nil
+		guardian.mu.Unlock()
+		return
+	}
 	guardian.mu.Lock()
 	guardian.homeOn = false
+	guardian.homeStarting = false
+	guardian.homePhase = ""
+	guardian.homePct = 0
 	guardian.exitIP = ""
 	guardian.backups = nil
 	warpOn := guardian.warpOn
 	guardian.mu.Unlock()
 	if warpOn {
-		guardian.switchExit(guardianWarpGroup)
-		if ip := fetchExitIP(); ip != "" {
-			guardian.mu.Lock()
-			guardian.warpExitIP = ip
-			guardian.mu.Unlock()
-		}
+		// v34：不清已取消 context（清了旧家宽流程会复活），
+		// 出口切回 WARP 用不挂连接 context 的后台请求发。
+		guardian.switchExitBackground(guardianWarpGroup)
+		// v36：测出口后台做，断开接口绝不等它（旧版最长堵 8 秒，
+		// 面板停在「正在断开」）。
+		go func() {
+			if ip := fetchExitIPBackground(); ip != "" {
+				guardian.mu.Lock()
+				if guardian.warpOn && !guardian.homeOn {
+					guardian.warpExitIP = ip
+				}
+				guardian.mu.Unlock()
+			}
+		}()
 		return
 	}
-	stopKernelLocked()
-	sysProxyRestore()
+	forceStopAll()
 }
 
 // guardianShutdownAll 退出程序：停两条连接、恢复系统代理、杀内核。
 // 不等 opMu（开启中途点退出也要立刻退），进程随后由 /api/exit 结束。
 func guardianShutdownAll() {
 	guardian.mu.Lock()
-	guardian.warpOn = false
-	guardian.homeOn = false
-	guardian.selfCheckAutoRepairDone = false
+	guardian.exiting = true
 	guardian.mu.Unlock()
-	setDNSTunnelReady(false)
-	releaseTakeover()
-	stopKernelLocked()
+	forceStopAll()    // v33：取消等待+拆VPN+杀内核，不被连接流程堵
 	clearLogsOnExit() // v29 零日志：退出清理日志文件与内存
 }
 
@@ -1723,7 +2165,29 @@ func (g *guardianState) parallelDelayReport(names []string, timeoutMs int) ([]de
 			ch <- delayRes{name: n, delay: d, elapsed: time.Since(start), err: err}
 		}(n)
 	}
-	wg.Wait()
+	go func() { wg.Wait(); close(ch) }()
+	// v33：等结果挂连接 context，取消/超时立刻返回不等慢节点
+	collectDeadline := time.NewTimer(time.Duration(timeoutMs)*time.Millisecond + 3*time.Second)
+	defer collectDeadline.Stop()
+	var collected []delayRes
+collect:
+	for {
+		select {
+		case r, ok := <-ch:
+			if !ok {
+				break collect
+			}
+			collected = append(collected, r)
+		case <-currentOpContext().Done():
+			break collect
+		case <-collectDeadline.C:
+			break collect
+		}
+	}
+	ch = make(chan delayRes, len(collected))
+	for _, r := range collected {
+		ch <- r
+	}
 	close(ch)
 	byName := map[string]delayRes{}
 	var alive []delayRes
@@ -1831,14 +2295,20 @@ func (g *guardianState) diagnoseFronts(fronts []string) []string {
 	}
 	var out []string
 	for _, name := range targets {
+		if opErr() != nil {
+			break
+		}
 		if code, _, err := g.ctrl("PUT", "/proxies/"+url.PathEscape(guardianFrontTestGroup), map[string]string{"name": name}); err != nil || code >= 300 {
 			out = append(out, name+"：切换测试组失败")
 			continue
 		}
 		before := kernelLogMem.Len()
 		proxyURL := &url.URL{Scheme: "http", Host: net.JoinHostPort("127.0.0.1", strconv.Itoa(mixedPort()))}
-		c := &http.Client{Timeout: 10 * time.Second, Transport: &http.Transport{Proxy: http.ProxyURL(proxyURL)}}
-		resp, err := c.Get("http://cp.cloudflare.com/generate_204")
+		c := &http.Client{Timeout: probeTimeout, Transport: &http.Transport{Proxy: http.ProxyURL(proxyURL)}}
+		ctx, cancel := opContextTimeout(probeTimeout)
+		req, _ := http.NewRequestWithContext(ctx, "GET", "http://cp.cloudflare.com/generate_204", nil)
+		resp, err := c.Do(req)
+		cancel()
 		if err == nil {
 			io.Copy(io.Discard, resp.Body)
 			resp.Body.Close()
@@ -2085,6 +2555,12 @@ func trafficTotals() (up, down int64) {
 func guardianStatus() map[string]interface{} {
 	trafficUp, trafficDown := trafficTotals()
 	guide := firstGuideStatus() // 内部要拿 guardian.mu，必须在下面加锁前算
+	// v44 安卓 usque：TUN 地址须用账户分配 IP，Java 壳建 TUN 前从
+	// 状态接口取 warpV4/warpV6（分配地址非密钥，可显示）。
+	warpV4, warpV6 := "", ""
+	if acct := currentMasqueAccount(); acct != nil {
+		warpV4, warpV6 = stripAddrPrefix(acct.V4), stripAddrPrefix(acct.V6)
+	}
 	guardian.mu.Lock()
 	defer guardian.mu.Unlock()
 	backups := guardian.backups
@@ -2127,6 +2603,9 @@ func guardianStatus() map[string]interface{} {
 		"firstRun": isFirstRun(), "masqueReg": getMasqueRegStatus(), "warpAccounts": warpAccountsStatus(), "frontResults": frontResultsOrEmpty(guardian.frontResults),
 		"sysProxyOn": guardian.sysProxyOn, "kernelLog": kernelLogTail(),
 		"takeoverMode": currentTakeoverModeLocked(), "tunOn": guardian.tunOn, "modeNote": guardian.modeNote,
+		"platform": runtime.GOOS, "vpnWant": guardian.vpnWant, "vpnOn": guardian.vpnOn,
+		"warpV4": warpV4, "warpV6": warpV6, "usqueEngine": isAndroid(),
+		"vpnPhase": guardian.vpnPhase, "vpnVerified": guardian.vpnVerified, "exiting": guardian.exiting,
 		"routeMode": currentRouteMode(), "homePreload": homePreloadStatus(), "selfCheck": guardian.selfCheck,
 		"version": guardianVersionLabel,
 		"zeroLog": zeroLogEnabled(), "privacyNote": privacyNoteText, "firstGuide": guide,
@@ -2134,12 +2613,14 @@ func guardianStatus() map[string]interface{} {
 		"epRefreshPct": guardian.epRefreshPct, "epRefreshNote": guardian.epRefreshNote,
 		"homeRefreshing": guardian.homeRefreshing, "homeRefreshPhase": guardian.homeRefreshPhase,
 		"homeRefreshNote": guardian.homeRefreshNote,
-		"modeStatus":      modeStatusText(currentTakeoverModeLocked(), guardian.warpOn, guardian.homeOn, guardian.tunOn, guardian.sysProxyOn, isAdmin()),
+		"modeStatus":      modeStatusForPlatform(currentTakeoverModeLocked(), guardian.warpOn, guardian.homeOn, guardian.tunOn, guardian.sysProxyOn, guardian.vpnOn),
 		"isAdmin":         isAdmin(), "proxyAddr": fmt.Sprintf("127.0.0.1:%d", mixedPort()),
 		"country": guardian.country, "backups": backups, "backupCount": len(backups),
 		"failovers": guardian.failovers, "lastProbeOK": guardian.lastProbeOK,
+		"lastProbeError": guardian.lastProbeError, "lastProbeTarget": guardian.lastProbeTarget,
+		"probeDiag": guardian.probeDiag, "warpProto": guardian.warpProto,
 		"lastError": guardian.lastError, "hasSubscription": loadGuardianSub() != "", "localPort": loadGuardianLocalPort(),
-		"mixedPort": mixedPort(), "ctrlPort": ctrlPort(), "phase": guardian.phase,
+		"mixedPort": mixedPort(), "ctrlPort": ctrlPort(), "dnsPort": guardianDNSPort(), "phase": guardian.phase,
 		"trafficUp": trafficUp, "trafficDown": trafficDown,
 		"startedAt": func() string {
 			if guardian.startedAt.IsZero() {
@@ -2155,19 +2636,18 @@ func guardianRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("/api/guardian/status", func(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, guardianStatus())
 	})
-	startAsync := func(fn func() error, setErr func(string)) {
-		go func() {
-			if err := fn(); err != nil {
-				setErr(err.Error())
-			}
-		}()
+	startAsync := func(kind string, fn func() error, setErr func(string)) {
+		// v37：旧连接流程没完全退出前不换全局 context。断开后立刻
+		// 重连先排队，旧竞速保持已取消并退出，随后自动启动新一轮；
+		// 旧版直接 prepare 新 context 会让旧 H2 竞速复活占锁。
+		submitConnectOp(kind, fn, setErr)
 	}
 	mux.HandleFunc("/api/guardian/warp/start", func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != "POST" {
 			http.Error(w, "POST only", 405)
 			return
 		}
-		startAsync(warpStart, func(e string) {
+		startAsync("warp", warpStart, func(e string) {
 			guardian.mu.Lock()
 			if guardian.warpError == "" {
 				guardian.warpError = e
@@ -2181,7 +2661,7 @@ func guardianRoutes(mux *http.ServeMux) {
 			http.Error(w, "POST only", 405)
 			return
 		}
-		go warpStop()
+		warpStop() // v33 同步强制断开：立刻拆VPN/杀内核/状态回未连接
 		writeJSON(w, map[string]interface{}{"ok": true})
 	})
 	mux.HandleFunc("/api/guardian/home/start", func(w http.ResponseWriter, r *http.Request) {
@@ -2195,7 +2675,7 @@ func guardianRoutes(mux *http.ServeMux) {
 		}
 		pinned := r.URL.Query().Get("pinned") == "1"
 		nodeIP := r.URL.Query().Get("node")
-		startAsync(func() error { return homeStart(cc, pinned, nodeIP) }, func(e string) {
+		startAsync("home", func() error { return homeStart(cc, pinned, nodeIP) }, func(e string) {
 			guardian.mu.Lock()
 			if guardian.lastError == "" {
 				guardian.lastError = e
@@ -2209,7 +2689,7 @@ func guardianRoutes(mux *http.ServeMux) {
 			http.Error(w, "POST only", 405)
 			return
 		}
-		go homeStop()
+		homeStop() // v33 同步断开，连接中也立刻生效
 		writeJSON(w, map[string]interface{}{"ok": true})
 	})
 	// 手动刷新（v24）：端点/家宽都有刷新按钮，进程经 status 汇报
@@ -2248,8 +2728,12 @@ func guardianRoutes(mux *http.ServeMux) {
 		setting := loadEndpointSetting()
 		setting.IPPref = normalizeIPPref(j.Pref)
 		saveEndpointSetting(setting)
+		// v57：切换立刻清旧列表并按新模式重拉重排（旧版只存设置，
+		// 列表永远旧的）。已连接不中断，只更新列表与当前标记。
+		clearEndpointRankForPref(setting.IPPref)
+		refreshEndpointsAsync()
 		note := map[string]string{"auto": "自动模式：IPv4+IPv6 一起测速选最快", "v4": "只用 IPv4 端点", "v6": "只用 IPv6 端点"}[setting.IPPref]
-		writeJSON(w, map[string]interface{}{"ok": true, "pref": setting.IPPref, "note": note + "，重新开启连接①生效"})
+		writeJSON(w, map[string]interface{}{"ok": true, "pref": setting.IPPref, "note": note + "，正在按新模式刷新端点列表"})
 	})
 	// 手动点选端点（v22）：已连接立刻切换验证；未连接设为下次优先
 	mux.HandleFunc("/api/guardian/warp/select", func(w http.ResponseWriter, r *http.Request) {
@@ -2266,9 +2750,16 @@ func guardianRoutes(mux *http.ServeMux) {
 			return
 		}
 		guardian.mu.Lock()
-		guardian.manualEndpoint = j.Name
 		warpOn, homeOn, current := guardian.warpOn, guardian.homeOn, guardian.warpFront
+		if !(isAndroid() && warpOn) {
+			guardian.manualEndpoint = j.Name
+		}
 		guardian.mu.Unlock()
+		if isAndroid() && warpOn {
+			// v45 安卓连接中锁定端点切换，断开后选了下次优先
+			writeJSON(w, map[string]interface{}{"ok": false, "error": "连接中锁定端点，请先断开连接①再选端点"})
+			return
+		}
 		if !warpOn {
 			writeJSON(w, map[string]interface{}{"ok": true, "note": "已选端点，开启连接①时优先用它"})
 			return
@@ -2377,9 +2868,11 @@ func guardianRoutes(mux *http.ServeMux) {
 			http.Error(w, "POST only", 405)
 			return
 		}
-		guardianShutdownAll()
+		// v33 退出最高优先级：先回响应，拆除放后台，进程 800ms 内必退，
+		// 不被连接流程/拆除步骤堵住。安卓另有 Java 桥不等 Go 直接强退。
 		writeJSON(w, map[string]interface{}{"ok": true})
-		go func() { time.Sleep(300 * time.Millisecond); exitProcess() }()
+		go guardianShutdownAll()
+		go func() { time.Sleep(800 * time.Millisecond); exitProcess() }()
 	})
 	// 旧接口兼容
 	mux.HandleFunc("/api/guardian/start", func(w http.ResponseWriter, r *http.Request) {
@@ -2392,7 +2885,7 @@ func guardianRoutes(mux *http.ServeMux) {
 			cc = "JP"
 		}
 		pinned := r.URL.Query().Get("pinned") == "1"
-		go homeStart(cc, pinned)
+		submitConnectOp("home", func() error { return homeStart(cc, pinned) }, func(string) {})
 		writeJSON(w, map[string]interface{}{"ok": true, "starting": true})
 	})
 	mux.HandleFunc("/api/guardian/stop", func(w http.ResponseWriter, r *http.Request) {
@@ -2400,6 +2893,7 @@ func guardianRoutes(mux *http.ServeMux) {
 			http.Error(w, "POST only", 405)
 			return
 		}
+		cancelPendingOps()
 		go warpStop()
 		writeJSON(w, map[string]interface{}{"ok": true})
 	})
@@ -2618,7 +3112,7 @@ func guardianRoutes(mux *http.ServeMux) {
 	// v29 BUG 抓取：脱敏诊断包，可复制或保存到用户选的位置
 	mux.HandleFunc("/api/guardian/bug-report", func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "text/plain; charset=utf-8")
-		w.Write([]byte(buildBugReport()))
+		w.Write([]byte(buildBugReportWithTimeout(bugReportTimeout)))
 	})
 	mux.HandleFunc("/api/guardian/bug-report/save", func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != "POST" {
@@ -2635,7 +3129,7 @@ func guardianRoutes(mux *http.ServeMux) {
 			writeJSON(w, map[string]interface{}{"ok": false, "unsupported": true, "error": err.Error(), "filename": fname})
 			return
 		}
-		if err := os.WriteFile(path, []byte(buildBugReport()), 0o600); err != nil {
+		if err := os.WriteFile(path, []byte(buildBugReportWithTimeout(bugReportTimeout)), 0o600); err != nil {
 			writeJSON(w, map[string]interface{}{"ok": false, "error": "保存失败：" + err.Error()})
 			return
 		}

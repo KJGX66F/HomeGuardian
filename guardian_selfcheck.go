@@ -30,7 +30,10 @@ type selfCheckState struct {
 func probeViaProxy(rawURL string, timeout time.Duration) bool {
 	proxyURL := &url.URL{Scheme: "http", Host: net.JoinHostPort("127.0.0.1", strconv.Itoa(mixedPort()))}
 	c := &http.Client{Timeout: timeout, Transport: &http.Transport{Proxy: http.ProxyURL(proxyURL)}}
-	resp, err := c.Get(rawURL)
+	ctx, cancel := opContextTimeout(timeout)
+	defer cancel()
+	req, _ := http.NewRequestWithContext(ctx, "GET", rawURL, nil)
+	resp, err := c.Do(req)
 	if err != nil {
 		return false
 	}
@@ -57,8 +60,8 @@ func selfCheckNote(cnOK, foreignOK bool, mode string) string {
 }
 
 func probeSelfCheck() (bool, bool) {
-	cnOK := probeViaProxy("https://www.baidu.com/", 8*time.Second)
-	foreignOK := probeViaProxy("https://www.gstatic.com/generate_204", 10*time.Second)
+	cnOK := probeViaProxy("https://www.baidu.com/", probeTimeout)
+	foreignOK := probeOnce() // v38 多目标并行，整体 4 秒硬上限
 	return cnOK, foreignOK
 }
 
@@ -170,10 +173,11 @@ func switchToRecommendedEndpoint() bool {
 		guardian.switchFront(it.Name)
 		guardian.switchExit(guardianWarpGroup)
 		if probeOnce() {
+			exitIP := fetchExitIP() // v35：锁外测，持锁测出口会堵状态/BUG 接口
 			guardian.mu.Lock()
 			guardian.warpFront = it.Name
 			guardian.warpDelay = it.Delay
-			guardian.warpExitIP = fetchExitIP()
+			guardian.warpExitIP = exitIP
 			guardian.mu.Unlock()
 			saveLastGood(it.Name, it.Delay)
 			return true

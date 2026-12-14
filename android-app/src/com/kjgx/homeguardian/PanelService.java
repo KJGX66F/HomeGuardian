@@ -85,10 +85,32 @@ public class PanelService extends Service {
 
     @Override
     public void onDestroy() {
+        // v32 完整退出：停服务必须连带拆 VPN、杀 Go 子进程、撤通知，
+        // 不能只关页面留后台/VPN 图标残留。
         keeperStop = true;
         Thread k = keeper;
         if (k != null) k.interrupt();
+        stopVpnService();
+        destroyGoProcess();
+        try { stopForeground(true); } catch (Exception ignored) {}
         super.onDestroy();
+    }
+
+    private void stopVpnService() {
+        try {
+            Intent stop = new Intent(this, GuardianVpnService.class);
+            stop.setAction(GuardianVpnService.ACTION_STOP);
+            startService(stop);
+        } catch (Exception ignored) {}
+        try { stopService(new Intent(this, GuardianVpnService.class)); } catch (Exception ignored) {}
+    }
+
+    private void destroyGoProcess() {
+        Process p = goProcess;
+        goProcess = null;
+        if (p != null) {
+            try { p.destroy(); } catch (Exception ignored) {}
+        }
     }
 
     // ---------------- 看护线程 ----------------
@@ -151,6 +173,8 @@ public class PanelService extends Service {
     }
 
     private void shutdown() {
+        // v32：面板进程退出时一并拆除全机接管 TUN，恢复网络
+        stopVpnService();
         try {
             stopForeground(true);
         } catch (Exception ignored) {
@@ -187,6 +211,10 @@ public class PanelService extends Service {
         pb.environment().put("FVG_DATA_DIR", getFilesDir().getAbsolutePath());
         pb.environment().put("FVG_NO_BROWSER", "1");
         pb.environment().put("FVG_LISTEN", "127.0.0.1:8766");
+        // v30：Mihomo 内核以 libmihomo.so 装在 nativeLibraryDir（安卓允许
+        // 执行的位置），路径传给 Go 核心；不再从 files 目录释放执行。
+        File kernel = new File(getApplicationInfo().nativeLibraryDir, "libmihomo.so");
+        pb.environment().put("HG_KERNEL_PATH", kernel.getAbsolutePath());
         // 把手机当前时区传给 Go 服务：安卓没有 /etc/localtime，Go 子进程默认按 UTC
         // 显示时间（面板更新时间会差 8 小时）。配合 Go 构建时的 timetzdata 内嵌时区库，
         // TZ 命名时区才能被正确加载。取不到就不设置，保持 UTC 旧行为。

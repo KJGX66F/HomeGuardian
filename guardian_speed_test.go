@@ -8,23 +8,25 @@ import (
 
 func TestPlanWarpCandidatesPref(t *testing.T) {
 	names := []string{
-		"优选·H3 162.159.198.2:443",
+		"优选·H3 203.0.113.2:443",
 		"IPv6·H3 [2602:fc59:b0:64::a29f:c602]:443",
 		"投稿中继·H3 47.236.6.10:8883（第三方）",
 		"官方兜底·H3 162.159.198.2:8443",
 		"IPv6·H2 [2602:fc59:b0:64::a29f:c602]:443",
-		"优选·H2 162.159.198.2:443",
+		"优选·H2 203.0.113.2:443",
 	}
 	h3, h2 := planWarpCandidates(names, "auto", "", "")
-	if len(h3) != 4 || len(h2) != 2 {
+	if len(h3) != 3 || len(h2) != 2 {
 		t.Fatalf("auto h3=%v h2=%v", h3, h2)
 	}
 	// 自动模式 IPv6 优先（真机 IPv4 全超时）
 	if endpointFamily(h3[0]) != "v6" {
 		t.Fatalf("auto 应 IPv6 在前: %v", h3)
 	}
-	if h3[len(h3)-1] != "官方兜底·H3 162.159.198.2:8443" {
-		t.Fatalf("官方兜底应最后: %v", h3)
+	for _, n := range append(h3, h2...) {
+		if endpointNameIsOfficial(n) {
+			t.Fatalf("v41 官方端点应被过滤: %v", n)
+		}
 	}
 	h3, _ = planWarpCandidates(names, "v4", "", "")
 	for _, n := range h3 {
@@ -37,8 +39,8 @@ func TestPlanWarpCandidatesPref(t *testing.T) {
 		t.Fatalf("v6 模式: %v", h3)
 	}
 	// 手动/上次最快排最前
-	h3, _ = planWarpCandidates(names, "auto", "优选·H3 162.159.198.2:443", "")
-	if h3[0] != "优选·H3 162.159.198.2:443" {
+	h3, _ = planWarpCandidates(names, "auto", "优选·H3 203.0.113.2:443", "")
+	if h3[0] != "优选·H3 203.0.113.2:443" {
 		t.Fatalf("手动端点应最前: %v", h3)
 	}
 	h3, _ = planWarpCandidates(names, "auto", "", "投稿中继·H3 47.236.6.10:8883（第三方）")

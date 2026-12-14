@@ -132,7 +132,7 @@ func TestEnsureGuardianPortsChangesWhenOccupied(t *testing.T) {
 		t.Skipf("默认端口已被占用，跳过: %v", err)
 	}
 	defer ln.Close()
-	defer setGuardianPorts(guardianDefaultMixedPort, guardianDefaultCtrlPort)
+	defer setGuardianPorts(guardianDefaultMixedPort, guardianDefaultCtrlPort, guardianDefaultDNSPort)
 	note := ensureGuardianPorts()
 	if mixedPort() == guardianDefaultMixedPort {
 		t.Fatalf("端口被占时应换端口，仍是 %d", mixedPort())

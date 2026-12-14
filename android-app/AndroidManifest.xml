@@ -1,8 +1,8 @@
 <?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
     package="com.kjgx.homeguardian"
-    android:versionCode="29"
-    android:versionName="0.29.0-prototype">
+    android:versionCode="58"
+    android:versionName="0.58.0-prototype">
 
     <uses-sdk android:minSdkVersion="26" android:targetSdkVersion="34" />
 
@@ -33,6 +33,17 @@
             android:foregroundServiceType="specialUse">
             <property android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
                 android:value="Runs a persistent local HTTP service on 127.0.0.1:8766 that provides the HomeGuardian residential guardian panel for this device." />
+        </service>
+
+        <service android:name=".GuardianVpnService"
+            android:exported="true"
+            android:permission="android.permission.BIND_VPN_SERVICE"
+            android:foregroundServiceType="specialUse">
+            <intent-filter>
+                <action android:name="android.net.VpnService" />
+            </intent-filter>
+            <property android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
+                android:value="VPN tunnel that routes device traffic through the HomeGuardian local proxy core with smart split routing." />
         </service>
     </application>
 </manifest>

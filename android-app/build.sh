@@ -46,10 +46,14 @@ else
 fi
 
 # 0) 构建 Go 服务二进制（GOOS=android / arm64），作为 .so 放入 APK 的 lib 目录
+# v44：安卓连接层换 usque 引擎进进程，无 Mihomo 外部内核进 APK；
+# 依赖走独立 android.mod 隔离，电脑版 go.mod 不动。
 echo "== 构建 Go 服务 =="
-(cd .. && CGO_ENABLED=0 GOOS=android GOARCH=arm64 "$GO_BIN" build -trimpath -tags timetzdata -ldflags "-s -w" -o android-app/native/libhomeguardian.so .)
+(cd .. && CGO_ENABLED=0 GOOS=android GOARCH=arm64 "$GO_BIN" build -modfile=android.mod -trimpath -tags timetzdata -ldflags "-s -w" -o android-app/native/libhomeguardian.so .)
 mkdir -p build/lib/arm64-v8a
 cp native/libhomeguardian.so build/lib/arm64-v8a/libhomeguardian.so
+rm -f build/lib/arm64-v8a/libmihomo.so
+ls -la build/lib/arm64-v8a/
 
 # 1) 编译资源 + 链接出基础 APK
 echo "== aapt2 compile/link =="

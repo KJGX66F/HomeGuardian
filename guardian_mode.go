@@ -101,6 +101,14 @@ func takeoverModeLabel(m string) string {
 // tunYAMLBlock 内核配置里的 TUN 块：默认关闭，连通后经 external-controller
 // PATCH /configs 打开，避免链路没通时 TUN 先把全机流量劫进死隧道。
 func tunYAMLBlock() string {
+	// v31 安卓：已有 VpnService TUN fd 时生成带 fd 的启用块，
+	// 热重载（DNS ready 态）也不会把 TUN 冲掉。
+	guardian.mu.Lock()
+	hasFd := guardian.tunFd != nil
+	guardian.mu.Unlock()
+	if hasFd {
+		return androidTunYAMLBlock()
+	}
 	return "tun:\n" +
 		"  enable: false\n" +
 		"  stack: mixed\n" +
@@ -148,6 +156,13 @@ func applyTakeover() string {
 	mode := currentTakeoverMode()
 	addr := fmt.Sprintf("127.0.0.1:%d", mixedPort())
 	note := ""
+	if isAndroid() {
+		note = applyTakeoverAndroid(mode, addr)
+		guardian.mu.Lock()
+		guardian.modeNote = note
+		guardian.mu.Unlock()
+		return note
+	}
 	switch mode {
 	case takeoverPort:
 		// 不接管系统、不开 TUN，只留本地混合端口给其他软件填
@@ -199,6 +214,7 @@ func applyTakeover() string {
 // releaseTakeover 干净拆除接管：关 TUN、恢复系统代理。内核还活着时先 PATCH
 // 关 TUN 再杀内核，路由由内核拆除；内核已死时 wintun 适配器随进程消失。
 func releaseTakeover() {
+	releaseVPN() // v31 安卓：拆全机接管（非安卓为空操作状态清理）
 	guardian.mu.Lock()
 	tunOn := guardian.tunOn
 	guardian.tunOn = false
@@ -290,4 +306,13 @@ func takeoverActualMatches(mode string, tunOn, sysProxyOn bool) bool {
 	default:
 		return sysProxyOn && !tunOn
 	}
+}
+
+// modeStatusForPlatform 状态文案分平台（v31）：安卓只说全机接管真实
+// 状态，桌面保持 v24 文案。
+func modeStatusForPlatform(mode string, warpOn, homeOn, tunOn, sysProxyOn, vpnOn bool) string {
+	if isAndroid() {
+		return modeStatusTextAndroid(mode, warpOn, homeOn, vpnOn)
+	}
+	return modeStatusText(mode, warpOn, homeOn, tunOn, sysProxyOn, isAdmin())
 }

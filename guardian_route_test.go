@@ -51,7 +51,7 @@ func TestDNSBlock(t *testing.T) {
 	for _, want := range []string{
 		"direct-nameserver: [223.5.5.5, 119.29.29.29]",
 		"default-nameserver: [223.5.5.5, 119.29.29.29]",
-		"nameserver: [223.5.5.5, 119.29.29.29, 8.8.8.8, 1.1.1.1]",
+		"nameserver: [223.5.5.5, 119.29.29.29]",
 		`"+.cn": [223.5.5.5, 119.29.29.29]`,
 		`"+.qq.com": [223.5.5.5, 119.29.29.29]`,
 	} {

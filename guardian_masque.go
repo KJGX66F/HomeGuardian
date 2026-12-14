@@ -14,12 +14,14 @@ import (
 	"encoding/pem"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"os"
 	"path/filepath"
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 )
 
@@ -176,7 +178,7 @@ func registerMasqueRaw() (*masqueAccount, error) {
 	return nil, lastErr
 }
 
-// ---------- 端点池（v17）：优选/投稿端点优先，官方端点兜底 ----------
+// ---------- 端点池（v17）：优选/投稿端点，官方端点禁用（v41） ----------
 // usque-app 在用户机能连靠的是优选端点 + H3(QUIC/UDP)；v16 主力打官方
 // 162.159.198.2 的 H2(TCP) 被 RST。端点订阅链接预填在面板，用户可改可加。
 // ZeroTrust 端点与个人 WARP 账户类型不匹配，单独做账号类型选项，默认不用。
@@ -268,6 +270,45 @@ func (e masqueEndpoint) addr() string {
 	return fmt.Sprintf("%s:%d", e.Host, e.Port)
 }
 
+// v41 禁用官方端点：真机 v40 日志实锤选中官方 162.159.198.2:500
+// 被 RST（Windows v16 已证官方端点在用户网络不通，优选才通）。
+// 根因：优选订阅与内置快照本身混有官方 anycast 段（标着「优选」），
+// masqueFronts 还另加「官方兜底」多端口，竞速延迟偶尔假通就入选，
+// 数据面 connect-ip 时才被重置。官方段 162.159.192.0/20 永不入选：
+// 池子/缓存/快照/手动/上次成功记忆全部过滤，只用优选+投稿中继+IPv6。
+var officialWarpNet = func() *net.IPNet {
+	_, n, _ := net.ParseCIDR("162.159.192.0/20")
+	return n
+}()
+
+func isOfficialWarpHost(host string) bool {
+	ip := net.ParseIP(strings.Trim(host, "[]"))
+	return ip != nil && ip.To4() != nil && officialWarpNet.Contains(ip)
+}
+
+func filterOfficialEndpoints(eps []masqueEndpoint) []masqueEndpoint {
+	out := eps[:0]
+	for _, ep := range eps {
+		if !isOfficialWarpHost(ep.Host) {
+			out = append(out, ep)
+		}
+	}
+	return out
+}
+
+// endpointNameIsOfficial 端点名（来源·协议 地址）是否官方段。
+func endpointNameIsOfficial(name string) bool {
+	if strings.Contains(name, "官方") {
+		return true
+	}
+	addr := endpointAddr(name)
+	host, _, err := net.SplitHostPort(addr)
+	if err != nil {
+		return false
+	}
+	return isOfficialWarpHost(host)
+}
+
 func parseEndpointLine(ln string) (masqueEndpoint, bool) {
 	ln = strings.TrimSpace(ln)
 	if ln == "" {
@@ -346,10 +387,8 @@ func builtinEndpoints(accountType string) []masqueEndpoint {
 			{"2a14:7583:f764:64::a29f:c502", 443, "ZT-IPv6"},
 		}
 	}
+	// v41：快照不再含官方段（162.159.192.0/20 真机被 RST）。
 	return []masqueEndpoint{
-		{"162.159.198.2", 443, "优选"}, {"162.159.198.1", 443, "优选"},
-		{"162.159.198.2", 500, "优选"}, {"162.159.198.1", 500, "优选"},
-		{"162.159.198.2", 4500, "优选"}, {"162.159.198.2", 8095, "优选"},
 		{"47.236.6.10", 8883, "投稿中继"},
 		{"2602:fc59:b0:64::a29f:c602", 443, "IPv6"},
 		{"2602:fc59:b0:64::a29f:c702", 443, "IPv6"},
@@ -400,13 +439,59 @@ func epFetchText(u string, timeout time.Duration) (string, error) {
 	return string(b), err
 }
 
-// fetchMasqueEndpoints 拉全部端点进池：手动在前，订阅按来源顺序，
-// 去重，IPv4 上限 24、IPv6 上限 12。拉取全失败用缓存/内置快照并标注年龄。
+var endpointRefreshRunning atomic.Bool
+
+func loadFreshEndpointCache(setting endpointSetting, maxAge time.Duration) []masqueEndpoint {
+	b, err := os.ReadFile(endpointCacheFile())
+	if err != nil {
+		return nil
+	}
+	var cache endpointCache
+	if json.Unmarshal(b, &cache) != nil || cache.Account != setting.AccountType || len(cache.Endpoints) == 0 {
+		return nil
+	}
+	cache.Endpoints = filterOfficialEndpoints(cache.Endpoints) // v41 旧缓存里的官方段剔除
+	if len(cache.Endpoints) == 0 {
+		return nil
+	}
+	if time.Since(cache.At) > maxAge {
+		return nil
+	}
+	setEndpointInfo(fmt.Sprintf("端点池：用缓存 %d条（%s 拉取，后台刷新中）", len(cache.Endpoints), cache.At.Format("01-02 15:04")))
+	return cache.Endpoints
+}
+
+// fetchMasqueEndpoints v37 缓存优先：12 小时内缓存直接用、后台刷新，
+// 首次连接不再等 3 个订阅源最慢一条（旧版最长 8 秒）才起内核。
 func fetchMasqueEndpoints() []masqueEndpoint {
+	setting := loadEndpointSetting()
+	if setting.Manual == "" {
+		if cached := loadFreshEndpointCache(setting, 12*time.Hour); len(cached) > 0 {
+			// v57：缓存也要按当前模式过滤+补齐，切换后不混旧池
+			eps, _ := supplementEndpointsForPref(cached, setting)
+			if len(eps) == 0 {
+				return fetchMasqueEndpointsForce()
+			}
+			if endpointRefreshRunning.CompareAndSwap(false, true) {
+				go func() {
+					defer endpointRefreshRunning.Store(false)
+					fetchMasqueEndpointsForce()
+				}()
+			}
+			return eps
+		}
+	}
+	return fetchMasqueEndpointsForce()
+}
+
+func fetchMasqueEndpointsForce() []masqueEndpoint {
 	setting := loadEndpointSetting()
 	var eps []masqueEndpoint
 	seen := map[string]bool{}
 	add := func(ep masqueEndpoint) {
+		if isOfficialWarpHost(ep.Host) {
+			return // v41 官方段永不入选（订阅/手动混入也剔除）
+		}
 		key := ep.addr()
 		if seen[key] {
 			return
@@ -429,7 +514,7 @@ func fetchMasqueEndpoints() []masqueEndpoint {
 	for i, src := range sources {
 		go func(i int, src endpointSource) {
 			var got []masqueEndpoint
-			if txt, err := epFetchText(src.URL, 8*time.Second); err == nil {
+			if txt, err := epFetchText(src.URL, 4*time.Second); err == nil {
 				for _, ln := range strings.Split(txt, "\n") {
 					if ep, ok := parseEndpointLine(ln); ok {
 						ep.Label = src.Label
@@ -472,7 +557,7 @@ func fetchMasqueEndpoints() []masqueEndpoint {
 		if b, err := os.ReadFile(endpointCacheFile()); err == nil {
 			var cache endpointCache
 			if json.Unmarshal(b, &cache) == nil && cache.Account == setting.AccountType && len(cache.Endpoints) > 0 {
-				eps = cache.Endpoints
+				eps = filterOfficialEndpoints(cache.Endpoints)
 				setEndpointInfo(fmt.Sprintf("端点订阅拉取失败，用上次缓存（%s，%d条）", cache.At.Format("01-02 15:04"), len(eps)))
 			}
 		}
@@ -480,6 +565,13 @@ func fetchMasqueEndpoints() []masqueEndpoint {
 			eps = builtinEndpoints(setting.AccountType)
 			setEndpointInfo(fmt.Sprintf("端点订阅拉取失败，用内置快照（2026-12-13，%d条）", len(eps)))
 		}
+	}
+	// v57：按模式过滤 + IPv4 补齐（优选订阅全是官方段被过滤后
+	// 只剩投稿中继 1 条，用缓存/内置快照补并在面板说明来源）
+	var supplementNote string
+	eps, supplementNote = supplementEndpointsForPref(eps, setting)
+	if supplementNote != "" {
+		setEndpointInfo(getEndpointInfo() + "；IPv4 " + supplementNote)
 	}
 	// 上限：IPv4 24 / IPv6 24（v22 全量进池竞速找最快），保序截断
 	var out []masqueEndpoint
@@ -504,7 +596,7 @@ func fetchMasqueEndpoints() []masqueEndpoint {
 // masqueFronts 生成 MASQUE 前置条目：全部 H3(QUIC/UDP) 在前、H2(TCP) 兜底。
 // Mihomo network 字段：省略=quic(H3/UDP)，"h2"=TCP；没有 "h3" 这个值，
 // 写 network: h3 会被当成 quic 以外的未知值——v16 省略是对的，H3 真走 UDP。
-// 官方 162.159.198.2 多端口只作最后兜底（优选池里已有同 IP 的不重复加）。
+// v41：不再加官方兜底——官方段真机被 RST，兜底只会假通后重置。
 func masqueFronts() []frontProxy {
 	// v27：首次打开不再悄悄自动注册。没有账户就没有 MASQUE 前置，
 	// 面板会弹欢迎提示让用户注册/导入；这里只报状态不注册。
@@ -513,16 +605,10 @@ func masqueFronts() []frontProxy {
 		setMasqueRegStatus("未注册：首次打开请先注册或导入 WARP 账户")
 		return nil
 	}
-	eps := fetchMasqueEndpoints()
-	seen := map[string]bool{}
-	for _, ep := range eps {
-		seen[ep.addr()] = true
-	}
-	for _, port := range []int{443, 8443, 4443, 8095} {
-		ep := masqueEndpoint{"162.159.198.2", port, "官方兜底"}
-		if !seen[ep.addr()] {
-			eps = append(eps, ep)
-		}
+	eps := expandEndpointAltPorts(filterOfficialEndpoints(fetchMasqueEndpoints())) // v54 扩4443/8443/8095少QoS端口
+	if len(eps) == 0 {
+		setMasqueRegStatus("端点池里没有可用端点（官方端点已禁用），检查网络后刷新端点再试")
+		return nil
 	}
 	var out []frontProxy
 	for _, h2 := range []bool{false, true} {
@@ -544,7 +630,7 @@ func masqueFronts() []frontProxy {
 			if acct.V6 != "" {
 				block += fmt.Sprintf("    ipv6: %s/128\n", acct.V6)
 			}
-			block += "    handshake-timeout: 15\n    udp: true\n    mtu: 1280"
+			block += "    handshake-timeout: 5\n    udp: true\n    mtu: 1280\n    congestion-controller: bbr\n    cwnd: 64\n    bbr-profile: standard" // v58 定版：外层BBR标准档，内层默认cubic不写ip-stack
 			out = append(out, frontProxy{Name: name, Block: block, Kind: "masque"})
 		}
 	}

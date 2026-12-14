@@ -240,6 +240,11 @@ func sanitizeForReport(text string) string {
 			text = strings.ReplaceAll(text, s, "")
 		}
 	}
+	return sanitizePatterns(text)
+}
+
+// sanitizePatterns 通用模式脱敏（不读文件、不拿锁，部分报告也能用）。
+func sanitizePatterns(text string) string {
 	text = rePEM.ReplaceAllString(text, "")
 	text = reBearer.ReplaceAllString(text, "${1}")
 	text = reSecretKV.ReplaceAllString(text, "${1}${2}")
@@ -247,6 +252,18 @@ func sanitizeForReport(text string) string {
 	text = reSubQuery.ReplaceAllString(text, "${1}")
 	text = reLongB64.ReplaceAllString(text, "")
 	return text
+}
+
+// trimEndpointRankForReport v51：报告里端点列表只留前 10 条
+// （当前/推荐/最快都在前面），其余截断并注明总数，防报告过长
+// 被聊天截断、日志尾部看不到。
+func trimEndpointRankForReport(rank []endpointRankItem) []endpointRankItem {
+	if len(rank) <= 10 {
+		return rank
+	}
+	out := append([]endpointRankItem{}, rank[:10]...)
+	out = append(out, endpointRankItem{Name: fmt.Sprintf("…其余 %d 条端点已精简（完整列表看面板）", len(rank)-10)})
+	return out
 }
 
 func buildBugReport() string {
@@ -262,8 +279,10 @@ func buildBugReport() string {
 		"lastError": guardian.lastError, "kernelExit": guardian.kernelExit,
 		"frontCount": guardian.frontCount, "failovers": guardian.failovers,
 		"selfCheck": guardian.selfCheck, "warpResults": guardian.warpResults,
-		"homeRank": guardian.homeRank, "endpointRank": guardian.endpointRank,
+		"homeRank": guardian.homeRank, "endpointRank": trimEndpointRankForReport(guardian.endpointRank),
 		"homeFallbackNote": guardian.homeFallbackNote,
+		"lastProbeError":   guardian.lastProbeError, "lastProbeTarget": guardian.lastProbeTarget,
+		"probeDiag": guardian.probeDiag, "warpProto": guardian.warpProto,
 	}
 	guardian.mu.Unlock()
 	store := loadWarpAccounts()
@@ -276,12 +295,51 @@ func buildBugReport() string {
 	fmt.Fprintf(&b, "首次打开状态：%v；账户数：%d；当前账户：%s（密钥尾号 %s）\n", isFirstRun(), len(store.Accounts), curName, curTail)
 	fmt.Fprintf(&b, "接管模式：%s；分流模式：%s；零日志：%v；管理员：%v\n", currentTakeoverMode(), currentRouteMode(), zeroLogEnabled(), isAdmin())
 	fmt.Fprintf(&b, "MASQUE 注册状态：%s\n端点池：%s\n", getMasqueRegStatus(), getEndpointInfo())
+	// v51 日志尾部优先：最近日志与每条节点失败原因放最前面，
+	// 连接状态/端点列表放后面并精简，避免报告被截断看不到关键。
+	fmt.Fprintf(&b, "\n--- 最近日志与节点失败原因（优先看这里，脱敏）---\n%s\n", kernelLogTailFull())
 	if j, err := json.MarshalIndent(st, "", " "); err == nil {
-		fmt.Fprintf(&b, "\n--- 连接状态 ---\n%s\n", j)
+		fmt.Fprintf(&b, "\n--- 连接状态（端点列表已精简）---\n%s\n", j)
 	}
-	fmt.Fprintf(&b, "\n--- 最近内核日志（脱敏）---\n%s\n", kernelLogTailFull())
 	b.WriteString("\n说明：本报告已脱敏，不含密钥/订阅链接。\n")
 	return sanitizeForReport(b.String())
+}
+
+// bugReportTimeout v35：BUG 生成硬超时。真机 v34 点抓取一直
+// 「正在生成」无结果——生成是同步的、面板 fetch 又没超时，任一步
+// 慢/堵用户就干等。超时也出部分报告，保存+分享必有反应；生成在
+// 独立 goroutine，不被连接锁（opMu）堵住。
+const bugReportTimeout = 5 * time.Second // v36：后端 5 秒必出，面板 8 秒兜底，留足余量
+
+var buildBugReportFn = buildBugReport // 测试可替换以模拟生成卡住
+
+func buildBugReportWithTimeout(timeout time.Duration) string {
+	ch := make(chan string, 1)
+	go func() { ch <- buildBugReportFn() }()
+	select {
+	case r := <-ch:
+		return r
+	case <-time.After(timeout):
+		return partialBugReport(timeout)
+	}
+}
+
+// partialBugReport 超时部分报告：不读账户文件、不拿连接锁，
+// 只拼版本/时间/内存日志尾并做模式脱敏，保证立刻出得来。
+func partialBugReport(timeout time.Duration) string {
+	var b strings.Builder
+	fmt.Fprintf(&b, "住宅守护 BUG 报告（部分：完整生成超过 %s 已超时，先出这份）\n", timeout)
+	fmt.Fprintf(&b, "生成时间：%s\n版本：%s（%s/%s）\n", time.Now().Format("2006-01-02 15:04:05"), guardianVersionLabel, runtime.GOOS, runtime.GOARCH)
+	if guardian.mu.TryLock() {
+		fmt.Fprintf(&b, "最近探活失败：%s；最近探活成功目标：%s；WARP 阶段：%s %d%%；WARP 错误：%s\n",
+			guardian.lastProbeError, guardian.lastProbeTarget, guardian.warpPhase, guardian.warpPct, guardian.warpError)
+		b.WriteString("--- 探活诊断 ---\n" + strings.Join(guardian.probeDiag, "\n") + "\n")
+		guardian.mu.Unlock()
+	}
+	b.WriteString("\n--- 最近内核日志（脱敏）---\n")
+	b.WriteString(tailLines(kernelLogMem.String(), 60))
+	b.WriteString("\n说明：本报告已脱敏，不含密钥/订阅链接。完整报告生成超时本身也是线索，请把这份发给维护者。\n")
+	return sanitizePatterns(b.String())
 }
 
 // kernelLogTailFull 报告用日志尾（比面板多几行，仍脱敏后发出）

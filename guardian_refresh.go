@@ -48,22 +48,38 @@ func refreshEndpointsAsync() bool {
 			guardian.epRefreshPct = 100
 			guardian.mu.Unlock()
 		}()
+		if isAndroid() {
+			// v47 安卓端点全测：全部 H3/H2 并行真握手，每条延迟/
+			// 失败原因，进度 x/N，推荐最快，当前连接不断。
+			androidEndpointFullTest()
+			return
+		}
 		if !warpOn || len(names) == 0 {
+			// v57：未连接刷新也要更新列表（旧版只拉池子不写 rank，
+			// 切换模式后列表永远是旧的）。按新模式重拉+重排显示，
+			// 未测行标未测，开启连接①时并行测速。
 			setEpRefresh(30, "正在重新拉取端点订阅列表…")
-			eps := fetchMasqueEndpoints()
-			note := fmt.Sprintf("端点列表已刷新（共 %d 条），开启连接①时自动并行测速推荐最快的", len(eps))
+			eps := expandEndpointAltPorts(fetchMasqueEndpointsForce())
+			pref := loadEndpointSetting().ipPref()
+			rank := endpointRankFromPool(eps, nil, currentEndpointForPref(current, pref))
+			note := fmt.Sprintf("端点列表已按%s刷新（共 %d 条），开启连接①时自动并行测速推荐最快的",
+				map[string]string{"auto": "自动模式", "v4": "IPv4", "v6": "IPv6"}[pref], len(eps))
 			guardian.mu.Lock()
+			guardian.endpointRank = rank
+			guardian.warpResults = nil
+			guardian.frontResults = nil
 			guardian.epRefreshNote = note
 			guardian.epRefreshPhase = note
 			guardian.mu.Unlock()
 			return
 		}
 		pref := loadEndpointSetting().ipPref()
-		h3, h2 := planWarpCandidates(names, pref, "", loadLastGood().Name)
-		cands := append(append([]string{}, h3...), h2...)
+		// v57 对齐手机全测：扩端口变体全进池、全量并行测速、
+		// 列表完整排序（不再截断 32 条、不再早停只测一部分）
+		cands := planWarpRaceCandidates(names, pref, "", loadLastGood().Name, hasGlobalIPv6())
 		setEpRefresh(8, fmt.Sprintf("正在并行测速全部端点（共 %d 条），当前连接不断…", len(cands)))
-		alive, all := raceDelay(cands, 8000, 2500*time.Millisecond,
-			func(n string) (int, error) { return guardian.delayTestTimeout(n, 8000) },
+		alive, all := raceDelay(cands, 4000, 6*time.Second, // v57 全测等齐结果
+			func(n string) (int, error) { return guardian.delayTestTimeout(n, 4000) },
 			func(done, total, best int) {
 				msg := fmt.Sprintf("正在测速端点 第 %d/%d 条", done, total)
 				if best > 0 {
@@ -71,24 +87,78 @@ func refreshEndpointsAsync() bool {
 				}
 				setEpRefresh(8+84*done/total, msg+"…")
 			})
-		// 当前端点若不在本轮结果里，合并进来保证列表里有「当前」
+		// v57：只保留当前模式的结果；当前端点与模式不一致时不合并、
+		// 不标当前（连接本身不中断）。一致且不在本轮结果里才合并。
+		{
+			var filtered []delayRes
+			for _, r := range all {
+				if pref == "auto" || endpointFamily(r.name) == pref {
+					filtered = append(filtered, r)
+				}
+			}
+			all = filtered
+		}
 		hasCurrent := false
 		for _, r := range all {
 			if r.name == current {
 				hasCurrent = true
 			}
 		}
-		if !hasCurrent && current != "" {
+		if !hasCurrent && currentEndpointForPref(current, pref) != "" {
 			all = append(all, delayRes{name: current, delay: curDelay})
 		}
-		note := "端点测速完成，推荐列表已更新"
-		if len(alive) > 0 && alive[0].name != current && (curDelay == 0 || alive[0].delay < curDelay) {
-			note = fmt.Sprintf("刷新完成：发现更快端点 %s（%dms，当前 %dms），点列表里「用这个」切换，当前连接不断", alive[0].name, alive[0].delay, curDelay)
-		} else if len(alive) > 0 {
-			note = fmt.Sprintf("刷新完成：当前端点 %s（%dms）仍是最快推荐，不用换", current, curDelay)
+		// v54 真下载测 Mbps 选优（延迟低≠快）：最快 3 条测吞吐，
+		// 按吞吐自动切换主端点（聚合出口不受影响，住宅开着不切前置）
+		tpNote := ""
+		if len(alive) > 0 {
+			if picked, summary := desktopThroughputPick(alive); summary != "" {
+				tpNote = summary
+				guardian.mu.Lock()
+				homeOn := guardian.homeOn
+				guardian.mu.Unlock()
+				if picked != "" && picked != current && !homeOn {
+					guardian.switchWarp(picked)
+					guardian.switchFront(picked)
+					guardian.mu.Lock()
+					guardian.manualEndpoint = picked
+					guardian.warpFront = picked
+					guardian.mu.Unlock()
+					saveLastGood(picked, 0)
+					current = picked
+					tpNote += "，已自动切换主端点"
+				}
+			}
+		}
+		// v57 测完自动切最快（真下载选优没切时按延迟最快切），
+		// 当前标记与推荐同步；住宅开着不切前置。
+		if len(alive) > 0 && alive[0].name != current && shouldAutoSwitchEndpoint(alive[0].name, current, alive[0].delay, curDelay) {
+			guardian.mu.Lock()
+			homeOn := guardian.homeOn
+			guardian.mu.Unlock()
+			if !homeOn {
+				guardian.switchWarp(alive[0].name)
+				guardian.switchFront(alive[0].name)
+				guardian.mu.Lock()
+				guardian.manualEndpoint = alive[0].name
+				guardian.warpFront = alive[0].name
+				guardian.warpDelay = alive[0].delay
+				guardian.mu.Unlock()
+				saveLastGood(alive[0].name, alive[0].delay)
+				current = alive[0].name
+				curDelay = alive[0].delay
+				if tpNote == "" {
+					tpNote = fmt.Sprintf("已自动切换到最快端点 %s（%dms）", current, curDelay)
+				}
+			}
+		}
+		note := fmt.Sprintf("端点全测完成（%d/%d 通），推荐列表已更新", len(alive), len(all))
+		if tpNote != "" {
+			note += "；" + tpNote
+		} else if len(alive) > 0 && alive[0].name == current {
+			note += fmt.Sprintf("；当前端点 %s（%dms）仍是最快推荐，不用换", current, curDelay)
 		}
 		guardian.mu.Lock()
-		guardian.endpointRank = rankEndpoints(all, 8000, current)
+		guardian.endpointRank = rankEndpoints(all, 4000, currentEndpointForPref(current, pref))
 		guardian.epRefreshNote = note
 		guardian.epRefreshPhase = note
 		guardian.lastRetest = time.Now()
@@ -124,7 +194,29 @@ func refreshHomeNodesAsync() bool {
 		guardian.homeRefreshing = false
 		guardian.homeRefreshNote = note
 		guardian.homeRefreshPhase = note
+		homeOn, cc, curIP := guardian.homeOn, guardian.country, guardian.currentIP
 		guardian.mu.Unlock()
+		// v48 安卓：刷新测速完自动切同国最快家宽，不用手动断开再选
+		if isAndroid() && err == nil && homeOn && cc != "" {
+			nodes := filtered(cc, "tcp", true, 0)
+			var best *Node
+			curPing := 0
+			for i := range nodes {
+				if nodes[i].IP == curIP {
+					curPing = nodes[i].Ping
+				}
+				if best == nil && nodes[i].HasConfig && nodes[i].Ping > 0 {
+					best = &nodes[i]
+				}
+			}
+			if best != nil && shouldAutoSwitchHome(best.IP, curIP, best.Ping, curPing) {
+				engineLogf("家宽刷新完成：自动切换到最快节点 %s（延迟约 %dms，当前 %s 约 %dms）…", best.IP, best.Ping, curIP, curPing)
+				homeStop()
+				if herr := homeStart(cc, false, best.IP); herr != nil {
+					engineLogf("自动切换家宽失败：%v，点住宅开关重拨", herr)
+				}
+			}
+		}
 	}()
 	return true
 }

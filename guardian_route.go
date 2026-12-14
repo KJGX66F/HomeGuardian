@@ -101,6 +101,16 @@ var cnDirectSuffixes = []string{
 func buildRouteRules(mode string) string {
 	var b strings.Builder
 	fmt.Fprintf(&b, "  - DOMAIN,cp.cloudflare.com,%s\n", guardianFrontTestGroup)
+	fmt.Fprintf(&b, "  - DOMAIN,speed.cloudflare.com,%s\n", guardianFrontTestGroup) // v54 真下载测速逐端点
+	// v40 探活 IP 固定走出口组：探活/测速/出口测量全走
+	// 1.1.1.1/1.0.0.1 trace IP 直连（不查 DNS，绕开国外 DNS
+	// 污染），全局直连模式也不误伤探活。no-resolve 防内核反查。
+	for _, ip := range probeIPs {
+		fmt.Fprintf(&b, "  - IP-CIDR,%s/32,%s,no-resolve\n", ip, guardianExitGroup)
+	}
+	for _, ip := range probeIP6s {
+		fmt.Fprintf(&b, "  - IP-CIDR6,%s/128,%s,no-resolve\n", ip, guardianExitGroup)
+	}
 	// 局域网/本机永远直连
 	for _, cidr := range []string{
 		"127.0.0.0/8", "10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16",
@@ -155,7 +165,7 @@ func buildDNSBlock(mode string) string {
 func buildDNSBlockState(mode string, tunnelReady, degraded bool) string {
 	var b strings.Builder
 	respectRules := tunnelReady && !degraded && normalizeRouteMode(mode) != routeDirect
-	fmt.Fprintf(&b, "dns:\n  enable: true\n  ipv6: false\n  enhanced-mode: redir-host\n  respect-rules: %v\n  prefer-h3: true\n", respectRules)
+	fmt.Fprintf(&b, "dns:\n  enable: true\n  listen: 127.0.0.1:%d\n  ipv6: false\n  enhanced-mode: redir-host\n  respect-rules: %v\n  prefer-h3: true\n", guardianDNSPort(), respectRules)
 	// default/proxy-server/direct 全部 IP 字面量国内 UDP 直连：
 	// 解析 DoH 主机名、代理服务器域名永远不依赖隧道。
 	b.WriteString("  default-nameserver: [223.5.5.5, 119.29.29.29]\n")
@@ -166,21 +176,21 @@ func buildDNSBlockState(mode string, tunnelReady, degraded bool) string {
 		return b.String()
 	}
 	if tunnelReady && !degraded {
-		// 隧道真通后才启用 DoH，且排在普通 UDP 后面：UDP 先答，
-		// DoH 超时不会阻塞连接；fallback 回国内 UDP 兜底。
-		b.WriteString("  nameserver: [8.8.8.8, 1.1.1.1, https://1.1.1.1/dns-query, https://8.8.8.8/dns-query]\n")
-		b.WriteString("  fallback-nameserver: [223.5.5.5, 119.29.29.29]\n")
+		// v40：隧道真通后 DoH 经出口组走隧道内解析（respect-rules
+		// =true，1.1.1.1 有 IP-CIDR 出口规则、8.8.8.8 走 MATCH
+		// 出口）。绝不直连国外 UDP/DoH——真机 v39 日志证明直连
+		// 国外 DNS 被污染（google AAAA --> [2001::1]）。不设
+		// fallback：fallback 查询不走规则直连，又会吃到污染结果；
+		// 国内域名由下面的 nameserver-policy 国内 DNS 负责。
+		b.WriteString("  nameserver: [https://1.1.1.1/dns-query, https://8.8.8.8/dns-query]\n")
 	} else {
-		// bootstrap/降级：国内 UDP 打头 + 国外普通 UDP，零 DoH。
-		b.WriteString("  nameserver: [223.5.5.5, 119.29.29.29, 8.8.8.8, 1.1.1.1]\n")
+		// bootstrap/降级：只用国内 UDP，零 DoH、零国外 DNS 直连。
+		// 探活/测速/出口全走 IP 直连不需要解析；端点订阅域名
+		// 国内 DNS 可解。隧道通后切 ready 态 DoH 经隧道解析。
+		b.WriteString("  nameserver: [223.5.5.5, 119.29.29.29]\n")
 		b.WriteString("  fallback-nameserver: [223.5.5.5, 119.29.29.29]\n")
 	}
-	// 国内后缀 + 连接探活域名走国内 DNS：探活解析不依赖隧道，
-	// 保证 cp.cloudflare.com/gstatic/ipify 在隧道未通时也能解析。
 	b.WriteString("  nameserver-policy:\n")
-	for _, d := range []string{"cp.cloudflare.com", "www.gstatic.com", "api.ipify.org"} {
-		fmt.Fprintf(&b, "    %q: [223.5.5.5, 119.29.29.29]\n", d)
-	}
 	b.WriteString("    \"+.cn\": [223.5.5.5, 119.29.29.29]\n")
 	for _, s := range cnDirectSuffixes {
 		fmt.Fprintf(&b, "    \"+.%s\": [223.5.5.5, 119.29.29.29]\n", s)
