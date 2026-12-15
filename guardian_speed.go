@@ -45,6 +45,10 @@ func candidatePriority(name, manual, lastGood string) int {
 		return 0
 	case lastGood != "" && name == lastGood:
 		return 1
+	case strings.HasPrefix(name, "手动·"):
+		return 2 // v59 用户手填端点优先试，不被默认池淹没
+	case strings.HasPrefix(name, "自定义·"):
+		return 3
 	case strings.Contains(name, "官方兜底"):
 		return 90
 	case strings.Contains(name, "投稿中继"):
@@ -182,6 +186,19 @@ func planWarpRaceCandidates(names []string, pref, manual, lastGood string, ipv6A
 		sort.SliceStable(list, func(i, j int) bool {
 			return candidatePriority(list[i], manual, lastGood) < candidatePriority(list[j], manual, lastGood)
 		})
+		// v59：桶内按段/前缀轮转，首波跨段，单段全灭不占满首波
+		var eps []masqueEndpoint
+		for _, n := range list {
+			host, _, err := net.SplitHostPort(endpointAddr(n))
+			if err != nil {
+				host = n
+			}
+			eps = append(eps, masqueEndpoint{Host: host, Label: n})
+		}
+		list = list[:0]
+		for _, ep := range diversifyEndpointOrder(eps) {
+			list = append(list, ep.Label)
+		}
 		buckets[k] = list
 	}
 	order := []string{

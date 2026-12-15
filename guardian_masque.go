@@ -111,8 +111,12 @@ func registerMasqueRaw() (*masqueAccount, error) {
 
 	bases := []string{"https://api.cloudflareclient.com", "https://api.devices.cloudflare.com", "https://edge-client-api.vercel.app"}
 	var lastErr error
+	deadline := time.Now().Add(registerTotalBudget) // v59 注册总预算封顶
 	for _, base := range bases {
-		step1, err := masqueReq(base, "POST", "/v0a4471/reg", "", map[string]any{
+		if time.Until(deadline) <= 0 {
+			break
+		}
+		step1, err := masqueReqTimeout(base, "POST", "/v0a4471/reg", "", map[string]any{
 			"key":           base64.StdEncoding.EncodeToString(placeholder),
 			"install_id":    "",
 			"fcm_token":     "",
@@ -123,7 +127,7 @@ func registerMasqueRaw() (*masqueAccount, error) {
 			"key_type":      "curve25519",
 			"tunnel_type":   "wireguard",
 			"locale":        "en_US",
-		})
+		}, registerStep1Timeout)
 		if err != nil {
 			lastErr = err
 			continue
@@ -131,13 +135,13 @@ func registerMasqueRaw() (*masqueAccount, error) {
 		id, _ := step1["id"].(string)
 		token, _ := step1["token"].(string)
 		var step2 map[string]any
-		for attempt := 0; attempt < 3; attempt++ {
+		for attempt := 0; attempt < registerStep2Attempts && time.Until(deadline) > 0; attempt++ {
 			step2, err = masqueReqTimeout(base, "PATCH", "/v0a4471/reg/"+id, token, map[string]any{
 				"key":         base64.StdEncoding.EncodeToString(spki),
 				"key_type":    "secp256r1",
 				"tunnel_type": "masque",
 				"name":        "HomeIPHunter",
-			}, 40*time.Second)
+			}, registerStep2Timeout)
 			if err == nil {
 				break
 			}
@@ -465,7 +469,9 @@ func loadFreshEndpointCache(setting endpointSetting, maxAge time.Duration) []mas
 // 首次连接不再等 3 个订阅源最慢一条（旧版最长 8 秒）才起内核。
 func fetchMasqueEndpoints() []masqueEndpoint {
 	setting := loadEndpointSetting()
-	if setting.Manual == "" {
+	// v59：手填/自定义订阅保存后必须立刻生效，旧缓存不能盖住新设置
+	// （观众反馈自定义端点保存无效仍是默认端点）。
+	if setting.Manual == "" && len(setting.Subs) == 0 {
 		if cached := loadFreshEndpointCache(setting, 12*time.Hour); len(cached) > 0 {
 			// v57：缓存也要按当前模式过滤+补齐，切换后不混旧池
 			eps, _ := supplementEndpointsForPref(cached, setting)
@@ -544,6 +550,15 @@ func fetchMasqueEndpointsForce() []masqueEndpoint {
 	}
 	if fetched > 0 {
 		var parts []string
+		manualN := 0
+		for _, ep := range eps {
+			if ep.Label == "手动" {
+				manualN++
+			}
+		}
+		if manualN > 0 {
+			parts = append(parts, fmt.Sprintf("手动 %d条", manualN))
+		}
 		for _, src := range sources {
 			if counts[src.Label] > 0 {
 				parts = append(parts, fmt.Sprintf("%s %d条", src.Label, counts[src.Label]))
@@ -573,6 +588,8 @@ func fetchMasqueEndpointsForce() []masqueEndpoint {
 	if supplementNote != "" {
 		setEndpointInfo(getEndpointInfo() + "；IPv4 " + supplementNote)
 	}
+	// v59：截断前按段/前缀轮转，24 条上限内跨段分布不被单段占满
+	eps = diversifyEndpointOrder(eps)
 	// 上限：IPv4 24 / IPv6 24（v22 全量进池竞速找最快），保序截断
 	var out []masqueEndpoint
 	v4, v6 := 0, 0

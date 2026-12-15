@@ -60,7 +60,18 @@ func builtinIPv4Snapshot() []masqueEndpoint {
 func supplementEndpointsForPref(eps []masqueEndpoint, setting endpointSetting) ([]masqueEndpoint, string) {
 	pref := setting.ipPref()
 	out := filterEndpointsByPref(eps, pref)
-	if pref == "v6" || setting.AccountType == "zt" {
+	if setting.AccountType == "zt" {
+		return out, ""
+	}
+	// v59：多段/多前缀快照常驻合并，首次连接不只押一段
+	// （观众 188.114 一段全灭即第一步连不上）。
+	merged := mergeDiverseSnapshot(out, setting)
+	if len(merged) > len(out) {
+		out = merged
+		if pref == "v6" {
+			return out, "多前缀快照兜底"
+		}
+	} else if pref == "v6" {
 		return out, ""
 	}
 	countV4 := func(list []masqueEndpoint) int {
@@ -73,7 +84,7 @@ func supplementEndpointsForPref(eps []masqueEndpoint, setting endpointSetting) (
 		return n
 	}
 	if countV4(out) >= 4 {
-		return out, ""
+		return out, "多段快照兜底（单段被拦自动跨段）"
 	}
 	seen := map[string]bool{}
 	for _, ep := range out {

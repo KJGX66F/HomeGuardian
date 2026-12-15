@@ -107,6 +107,15 @@ func refreshEndpointsAsync() bool {
 		if !hasCurrent && currentEndpointForPref(current, pref) != "" {
 			all = append(all, delayRes{name: current, delay: curDelay})
 		}
+		// v60：刷新后当前端点延迟用本轮实测同步（旧值 1261 与列表 522 不一致）
+		for _, r := range alive {
+			if r.name == current && r.delay > 0 {
+				curDelay = r.delay
+				guardian.mu.Lock()
+				guardian.warpDelay = r.delay
+				guardian.mu.Unlock()
+			}
+		}
 		// v54 真下载测 Mbps 选优（延迟低≠快）：最快 3 条测吞吐，
 		// 按吞吐自动切换主端点（聚合出口不受影响，住宅开着不切前置）
 		tpNote := ""
@@ -122,8 +131,14 @@ func refreshEndpointsAsync() bool {
 					guardian.mu.Lock()
 					guardian.manualEndpoint = picked
 					guardian.warpFront = picked
+					for _, r := range alive {
+						if r.name == picked {
+							guardian.warpDelay = r.delay
+							curDelay = r.delay
+						}
+					}
 					guardian.mu.Unlock()
-					saveLastGood(picked, 0)
+					saveLastGood(picked, curDelay)
 					current = picked
 					tpNote += "，已自动切换主端点"
 				}

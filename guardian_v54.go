@@ -34,8 +34,30 @@ func desktopDownloadMbps(maxDur time.Duration) (float64, error) {
 		return 0, err
 	}
 	defer resp.Body.Close()
-	n, _ := io.Copy(io.Discard, resp.Body)
+	// v60 稳态测速：丢弃前 800ms 握手/慢启动，只算稳态吞吐
+	buf := make([]byte, 64*1024)
+	var n int64
+	var steadyStart time.Time
+	var steadyBytes int64
+	for {
+		m, rerr := resp.Body.Read(buf)
+		if m > 0 {
+			n += int64(m)
+			if steadyStart.IsZero() && time.Since(start) > 800*time.Millisecond {
+				steadyStart = time.Now()
+			} else if !steadyStart.IsZero() {
+				steadyBytes += int64(m)
+			}
+		}
+		if rerr != nil {
+			break
+		}
+	}
 	elapsed := time.Since(start).Seconds()
+	if !steadyStart.IsZero() && steadyBytes > 0 {
+		n = steadyBytes
+		elapsed = time.Since(steadyStart).Seconds()
+	}
 	if n == 0 || elapsed <= 0 {
 		return 0, io.ErrUnexpectedEOF
 	}
@@ -47,7 +69,7 @@ func desktopDownloadMbps(maxDur time.Duration) (float64, error) {
 func desktopThroughputPick(alive []delayRes) (string, string) {
 	var tops []string
 	for _, r := range alive {
-		if endpointProto(r.name) == "H3" && len(tops) < 3 {
+		if endpointProto(r.name) == "H3" && len(tops) < 5 {
 			tops = append(tops, r.name)
 		}
 	}
@@ -60,7 +82,7 @@ func desktopThroughputPick(alive []delayRes) (string, string) {
 		if err := guardian.switchGroup(guardianFrontTestGroup, name); err != nil {
 			continue
 		}
-		mbps, err := desktopDownloadMbps(4 * time.Second)
+		mbps, err := desktopDownloadMbps(6 * time.Second)
 		if err != nil && mbps == 0 {
 			engineLogf("端点 %s 真下载测速失败：%v", name, err)
 			continue

@@ -144,18 +144,17 @@ type usqueAttempt struct {
 	name string
 }
 
-// usqueAttempts 每条端点先 H3 后 H2 交错：H3 数据面被干扰时 H2 尽快
-// 有机会，不等全部 H3 超时。最多试 8 次握手，单次 8 秒。
+// usqueAttempts 每条端点 H3 紧跟自己的 H2 真交错（v59 修截断丢 H2）：
+// UDP 被丢时 H2 第二次尝试就有机会。最多 12 次握手，单次 8 秒。
 func usqueAttempts(eps []masqueEndpoint) []usqueAttempt {
+	// v59 真交错：每条端点 H3 紧跟自己的 H2，截断保留 H2 兜底
 	var out []usqueAttempt
-	for _, ep := range eps {
-		out = append(out, usqueAttempt{ep, false, ep.Label + "·H3 " + ep.addr()})
-	}
-	for _, ep := range eps {
-		out = append(out, usqueAttempt{ep, true, ep.Label + "·H2 " + ep.addr()})
-	}
-	if len(out) > 8 {
-		out = out[:8]
+	for _, sp := range interleaveAttemptSpecs(eps) {
+		proto := "H3"
+		if sp.h2 {
+			proto = "H2"
+		}
+		out = append(out, usqueAttempt{sp.ep, sp.h2, sp.ep.Label + "·" + proto + " " + sp.ep.addr()})
 	}
 	return out
 }

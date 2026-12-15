@@ -7,7 +7,7 @@ import (
 )
 
 func TestV57EndpointSwitch(t *testing.T) {
-	if guardianVersion != "v58" || guardianVersionLabel != "v58" {
+	if guardianVersion != "v60" || guardianVersionLabel != "v60" {
 		t.Fatalf("version=%s/%s", guardianVersion, guardianVersionLabel)
 	}
 	t.Setenv("FVG_DATA_DIR", t.TempDir())
@@ -28,8 +28,14 @@ func TestV57EndpointSwitch(t *testing.T) {
 	}
 	// IPv6：只显示 IPv6
 	v6, _ := supplementEndpointsForPref(mixed, endpointSetting{AccountType: "warp", IPPref: "v6"})
-	if len(v6) != 1 || endpointHostFamily(v6[0].Host) != "v6" {
+	// v60：IPv6 多前缀快照常驻合并，不再只有订阅 1 条
+	if len(v6) < 10 {
 		t.Fatalf("v6 pool=%v", v6)
+	}
+	for _, ep := range v6 {
+		if endpointHostFamily(ep.Host) != "v6" {
+			t.Fatalf("v6 pool contains %s", ep.addr())
+		}
 	}
 	// 自动：混合且 IPv4 补齐
 	auto, _ := supplementEndpointsForPref(mixed, endpointSetting{AccountType: "warp", IPPref: "auto"})
@@ -78,7 +84,7 @@ func TestV57EndpointSwitch(t *testing.T) {
 	}
 	// 安卓版本号同步 57（未重打）
 	m, _ := os.ReadFile("android-app/AndroidManifest.xml")
-	if !strings.Contains(string(m), `versionCode="58"`) || !strings.Contains(string(m), "0.58.0") {
+	if !strings.Contains(string(m), `versionCode="60"`) || !strings.Contains(string(m), "0.60.0") {
 		t.Fatal("android version not synced to 57")
 	}
 }

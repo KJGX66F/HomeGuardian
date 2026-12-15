@@ -9,7 +9,7 @@ import (
 )
 
 func TestV48Version(t *testing.T) {
-	if guardianVersion != "v58" || guardianVersionLabel != "v58" {
+	if guardianVersion != "v60" || guardianVersionLabel != "v60" {
 		t.Fatalf("version = %s/%s, want v51", guardianVersion, guardianVersionLabel)
 	}
 }
@@ -100,8 +100,8 @@ func TestV48Wiring(t *testing.T) {
 		t.Fatal("家宽刷新未接自动切换")
 	}
 	manifest, _ := os.ReadFile("android-app/AndroidManifest.xml")
-	if !strings.Contains(string(manifest), `android:versionCode="58"`) ||
-		!strings.Contains(string(manifest), "0.58.0-prototype") {
-		t.Fatal("manifest 版本未升 v58")
+	if !strings.Contains(string(manifest), `android:versionCode="60"`) ||
+		!strings.Contains(string(manifest), "0.60.0-prototype") {
+		t.Fatal("manifest 版本未升 v60")
 	}
 }

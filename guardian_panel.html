@@ -301,7 +301,7 @@ input[type=number]{width:200px}
 <div class="flabel">自定义端点订阅链接（每行一个，可选）</div>
 <textarea id="gEpSubs" rows="2" placeholder="每行一个 txt 订阅链接（IP:端口 格式）"></textarea>
 <div class="flabel">手动端点（每行 IP:端口，可选，优先拨）</div>
-<textarea id="gEpManual" rows="2" placeholder="如 162.159.198.2:443"></textarea>
+<textarea id="gEpManual" rows="2" placeholder="如 188.114.97.1:443（官方段162.159.192.0/20会被拒绝）"></textarea>
 </details>
 <button class="btn" id="btnSaveEp">保存端点设置</button>
 </details>
@@ -629,7 +629,7 @@ function saveSettings(kind){
   };
   fetch('/api/guardian/subscription',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)})
     .then(function(r){return r.json();})
-    .then(function(){toast(kind==='ep'?'端点设置已保存，重新开启连接①生效':'链式加速已保存（只存本机）');poll();});
+    .then(function(d){toast((d&&d.note)?d.note:(kind==='ep'?'端点设置已保存，重新开启连接①生效':'链式加速已保存（只存本机）'),5000);poll();});
 }
 document.getElementById('btnSaveEp').onclick=function(){saveSettings('ep');};
 document.getElementById('btnSaveChain').onclick=function(){saveSettings('chain');};

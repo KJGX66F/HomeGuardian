@@ -3174,7 +3174,19 @@ func guardianRoutes(mux *http.ServeMux) {
 			setting.UseV6 = j.UseV6
 		}
 		saveEndpointSetting(setting)
-		writeJSON(w, map[string]interface{}{"ok": true, "hasSubscription": loadGuardianSub() != ""})
+		acc, offRej, inv := validateManualEndpoints(setting.Manual)
+		note := ""
+		if acc > 0 {
+			note += "手填端点已保存并优先试，重新开启连接①生效。"
+		}
+		if offRej > 0 {
+			note += "有端点在官方段 162.159.192.0/20 已被拒绝（该段在大陆被重置，填了也连不上），请换优选/投稿端点。"
+		}
+		if inv > 0 {
+			note += "有端点格式不对，每行填 IP:端口。"
+		}
+		writeJSON(w, map[string]interface{}{"ok": true, "hasSubscription": loadGuardianSub() != "",
+			"manualAccepted": acc, "manualOfficialRejected": offRej, "manualInvalid": inv, "note": note})
 	})
 }
 

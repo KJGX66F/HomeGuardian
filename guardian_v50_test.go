@@ -39,7 +39,7 @@ func TestHomeGateVerdict(t *testing.T) {
 }
 
 func TestV50WiringAndVersion(t *testing.T) {
-	if guardianVersion != "v58" {
+	if guardianVersion != "v60" {
 		t.Fatalf("guardianVersion = %s, want v51", guardianVersion)
 	}
 	b, err := os.ReadFile("guardian_home_android.go")
@@ -55,7 +55,7 @@ func TestV50WiringAndVersion(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(string(m), `android:versionCode="58"`) || !strings.Contains(string(m), "0.58.0-prototype") {
-		t.Fatal("manifest 版本未升 v58")
+	if !strings.Contains(string(m), `android:versionCode="60"`) || !strings.Contains(string(m), "0.60.0-prototype") {
+		t.Fatal("manifest 版本未升 v60")
 	}
 }

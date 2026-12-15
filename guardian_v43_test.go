@@ -57,7 +57,7 @@ func TestV43KernelReadyHardTimeout(t *testing.T) {
 }
 
 func TestV43VersionAndWiring(t *testing.T) {
-	if guardianVersion != "v58" || guardianVersionLabel != "v58" {
+	if guardianVersion != "v60" || guardianVersionLabel != "v60" {
 		t.Fatalf("版本未升 v43: %s %s", guardianVersion, guardianVersionLabel)
 	}
 	src, err := os.ReadFile("guardian.go")

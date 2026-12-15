@@ -7,8 +7,8 @@ import (
 )
 
 func TestV53VersionAndDNSReloadWiring(t *testing.T) {
-	if guardianVersion != "v58" || guardianVersionLabel != "v58" {
-		t.Fatalf("版本应 v58，得到 %s/%s", guardianVersion, guardianVersionLabel)
+	if guardianVersion != "v60" || guardianVersionLabel != "v60" {
+		t.Fatalf("版本应 v60，得到 %s/%s", guardianVersion, guardianVersionLabel)
 	}
 	src, err := os.ReadFile("guardian.go")
 	if err != nil {

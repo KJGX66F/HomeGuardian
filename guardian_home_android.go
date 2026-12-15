@@ -240,81 +240,110 @@ func androidHomeAttempt(eng *usqueEngine, cc, prefIP string) error {
 		return fmt.Errorf("%s暂时没有可拨的住宅节点，点刷新节点或换个国家", countryLabel(cc))
 	}
 	var lastErr error
-	for i, n := range cands {
-		if err := opErr(); err != nil {
-			return err
-		}
-		setHomeProgress(15+70*i/len(cands),
-			fmt.Sprintf("正在经 WARP 拨%s家宽 %s（第 %d/%d 条）…", countryLabel(cc), n.IP, i+1, len(cands)))
-		engineLogf("住宅拨号 第 %d/%d 条：%s %s:%d %s（经 WARP 隧道）", i+1, len(cands), n.Country, n.IP, n.Port, n.Proto)
-		ch, err := dialHomeNode(eng, n)
-		if err != nil {
-			lastErr = err
-			engineLogf("住宅拨号失败 %s：%s", n.IP, classifyHomeDialError(err))
-			continue
-		}
-		// v51 放宽门禁：装链起泵后 trace 实测到住宅出口 IP 就算
-		// 连通，DNS 只记录不挡（v50 双门禁太严把能用的全挡了）；
-		// 出口测不到重试 2 次再换下一条，不再假连接也不误杀。
-		eng.chain.Store(ch)
-		go homeChainPump(eng, ch)
-		setHomeProgress(15+70*i/len(cands), fmt.Sprintf("家宽 %s 已拨上，正在实测住宅出口…", n.IP))
-		var exitIP string
-		var traceErr error
-		for attempt := 0; attempt <= homeTraceRetries; attempt++ {
-			exitIP, traceErr = traceViaHome(eng, ch)
-			if traceErr == nil && exitIP != "" {
+	// v59 慢节点兜底：已连通且出口实测通过的慢节点先记最快一条，
+	// 其余候选全灭后重拨它接受（慢也比全灭强），测速只排序不判死。
+	var bestSlow *Node
+	bestSlowMbps := 0.0
+	for pass := 0; pass < 2; pass++ {
+		list := cands
+		if pass == 1 {
+			if bestSlow == nil {
 				break
 			}
-			if attempt < homeTraceRetries {
-				engineLogf("住宅节点 %s 出口实测第 %d 次未测到（%v），重试", n.IP, attempt+1, traceErr)
-				time.Sleep(800 * time.Millisecond)
+			list = []Node{*bestSlow}
+			engineLogf("住宅候选全灭/全太慢，回退最快慢节点 %s（%.1fMbps）重拨接受", bestSlow.IP, bestSlowMbps)
+			setHomeProgress(85, fmt.Sprintf("其它节点没通，回退已实测通的慢节点 %s（约 %.1fMbps）…", bestSlow.IP, bestSlowMbps))
+		}
+		for i, n := range list {
+			if err := opErr(); err != nil {
+				return err
 			}
-		}
-		if traceErr == nil {
-			if dnsErr := dnsViaHome(ch, "www.google.com"); dnsErr != nil {
-				engineLogf("住宅节点 %s 经家宽 DNS 解析未通（%v），DNS 只记录不挡，出口通先连上", n.IP, dnsErr)
-			} else {
-				engineLogf("住宅节点 %s 经家宽 DNS 解析正常", n.IP)
+			setHomeProgress(15+70*i/len(cands),
+				fmt.Sprintf("正在经 WARP 拨%s家宽 %s（第 %d/%d 条）…", countryLabel(cc), n.IP, i+1, len(cands)))
+			engineLogf("住宅拨号 第 %d/%d 条：%s %s:%d %s（经 WARP 隧道）", i+1, len(cands), n.Country, n.IP, n.Port, n.Proto)
+			ch, err := dialHomeNode(eng, n)
+			if err != nil {
+				lastErr = err
+				engineLogf("住宅拨号失败 %s：%s", n.IP, classifyHomeDialError(err))
+				continue
 			}
-		}
-		guardian.mu.Lock()
-		warpExit := guardian.warpExitIP
-		guardian.mu.Unlock()
-		if verdict := homeGateVerdictV51(exitIP, warpExit, traceErr); verdict != "" {
-			engineLogf("住宅节点 %s %s 未过真通门禁：%s，自动换下一条", n.IP, n.Proto, verdict)
-			eng.chain.Store(nil)
-			ch.cancel()
-			ch.raw.Close()
-			lastErr = fmt.Errorf("节点 %s %s", n.IP, verdict)
-			continue
-		}
-		engineLogf("住宅节点 %s %s 过真通门禁：出口 %s", n.IP, n.Proto, exitIP)
-		// v49 小下载测速太慢自动换下一条
-		if mbps, merr := measureHomeThroughput(eng, ch); merr == nil {
-			engineLogf("住宅节点 %s 小下载测速 %.1fMbps（天花板 10-20Mbps）", n.IP, mbps)
-			if shouldSwitchSlowHome(mbps, i+1 < len(cands)) {
-				engineLogf("住宅节点 %s 太慢（%.1fMbps），自动换下一条", n.IP, mbps)
+			// v51 放宽门禁：装链起泵后 trace 实测到住宅出口 IP 就算
+			// 连通，DNS 只记录不挡（v50 双门禁太严把能用的全挡了）；
+			// 出口测不到重试 2 次再换下一条，不再假连接也不误杀。
+			eng.chain.Store(ch)
+			go homeChainPump(eng, ch)
+			setHomeProgress(15+70*i/len(cands), fmt.Sprintf("家宽 %s 已拨上，正在实测住宅出口…", n.IP))
+			var exitIP string
+			var traceErr error
+			for attempt := 0; attempt <= homeTraceRetries; attempt++ {
+				exitIP, traceErr = traceViaHome(eng, ch)
+				if traceErr == nil && exitIP != "" {
+					break
+				}
+				if attempt < homeTraceRetries {
+					engineLogf("住宅节点 %s 出口实测第 %d 次未测到（%v），重试", n.IP, attempt+1, traceErr)
+					time.Sleep(800 * time.Millisecond)
+				}
+			}
+			if traceErr == nil {
+				if dnsErr := dnsViaHome(ch, "www.google.com"); dnsErr != nil {
+					engineLogf("住宅节点 %s 经家宽 DNS 解析未通（%v），DNS 只记录不挡，出口通先连上", n.IP, dnsErr)
+				} else {
+					engineLogf("住宅节点 %s 经家宽 DNS 解析正常", n.IP)
+				}
+			}
+			guardian.mu.Lock()
+			warpExit := guardian.warpExitIP
+			guardian.mu.Unlock()
+			if verdict := homeGateVerdictV51(exitIP, warpExit, traceErr); verdict != "" {
+				engineLogf("住宅节点 %s %s 未过真通门禁：%s，自动换下一条", n.IP, n.Proto, verdict)
 				eng.chain.Store(nil)
 				ch.cancel()
 				ch.raw.Close()
-				lastErr = fmt.Errorf("节点 %s 测速太慢 %.1fMbps", n.IP, mbps)
+				lastErr = fmt.Errorf("节点 %s %s", n.IP, verdict)
 				continue
 			}
-		} else {
-			engineLogf("住宅节点 %s 测速未测到（%v），保留该节点", n.IP, merr)
+			engineLogf("住宅节点 %s %s 过真通门禁：出口 %s", n.IP, n.Proto, exitIP)
+			// v49 小下载测速太慢先试下一条；v59 慢节点记兜底不判死，
+			// 全部太慢/全灭后回退最快慢节点接受，面板提示速度慢。
+			slowMbps := 0.0
+			if mbps, merr := measureHomeThroughput(eng, ch); merr == nil {
+				slowMbps = mbps
+				engineLogf("住宅节点 %s 小下载测速 %.1fMbps（天花板 10-20Mbps）", n.IP, mbps)
+				if pass == 0 && shouldSwitchSlowHome(mbps, i+1 < len(list) || (bestSlow != nil && bestSlowMbps > mbps)) {
+					if bestSlow == nil || mbps > bestSlowMbps {
+						cp := n
+						bestSlow, bestSlowMbps = &cp, mbps
+					}
+					engineLogf("住宅节点 %s 太慢（%.1fMbps），记为兜底先试下一条", n.IP, mbps)
+					eng.chain.Store(nil)
+					ch.cancel()
+					ch.raw.Close()
+					lastErr = fmt.Errorf("节点 %s 测速太慢 %.1fMbps", n.IP, mbps)
+					continue
+				}
+			} else {
+				engineLogf("住宅节点 %s 测速未测到（%v），保留该节点", n.IP, merr)
+			}
+			name := fmt.Sprintf("%s家宽 %s", n.Country, n.IP)
+			guardian.mu.Lock()
+			guardian.homeOn = true
+			guardian.country = cc
+			guardian.currentHome = name
+			guardian.currentIP = n.IP
+			guardian.exitIP = exitIP // v50 门禁实测值直接上屏，不再「开启后显示」
+			guardian.mu.Unlock()
+			if slowMbps > 0 && slowMbps < homeSlowThresholdMbps {
+				guardian.mu.Lock()
+				guardian.homeFallbackNote = fmt.Sprintf("已连通慢节点 %s（约 %.1fMbps，速度慢但能用；刷新节点可换更快）", n.IP, slowMbps)
+				guardian.mu.Unlock()
+				setHomeProgress(100, fmt.Sprintf("住宅守护已连通（慢节点约 %.1fMbps，速度慢但能用）", slowMbps))
+			} else {
+				setHomeProgress(100, "住宅守护已连通，住宅出口已实测")
+			}
+			engineLogf("住宅链已接通：%s，家宽分配地址 %s，出口 %s，流量经 WARP→家宽出口", name, ch.localIP, exitIP)
+			return nil
 		}
-		name := fmt.Sprintf("%s家宽 %s", n.Country, n.IP)
-		guardian.mu.Lock()
-		guardian.homeOn = true
-		guardian.country = cc
-		guardian.currentHome = name
-		guardian.currentIP = n.IP
-		guardian.exitIP = exitIP // v50 门禁实测值直接上屏，不再「开启后显示」
-		guardian.mu.Unlock()
-		setHomeProgress(100, "住宅守护已连通，住宅出口已实测")
-		engineLogf("住宅链已接通：%s，家宽分配地址 %s，出口 %s，流量经 WARP→家宽出口", name, ch.localIP, exitIP)
-		return nil
 	}
 	return fmt.Errorf("%s家宽 %d 条节点全拨不通（%s），点刷新节点换一批或换国家重试",
 		countryLabel(cc), len(cands), classifyHomeDialError(lastErr))

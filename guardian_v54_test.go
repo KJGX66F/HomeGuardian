@@ -8,7 +8,7 @@ import (
 
 // v54 真下载选点保留（单端点切换）；聚合已于 v56 关闭。
 func TestV54ThroughputPickKept(t *testing.T) {
-	if guardianVersion != "v58" {
+	if guardianVersion != "v60" {
 		t.Fatalf("version=%s", guardianVersion)
 	}
 	b, _ := os.ReadFile("guardian_masque.go")
