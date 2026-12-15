@@ -2,9 +2,9 @@
 
 免费住宅 IP 链式守护软件：WARP MASQUE 打底 + VPN Gate 家宽住宅出口，断线自动接上备用节点。电脑 + 安卓双平台 v0.58.0 已上线，均已真机验证。
 
-## 部署视频教程
+## 使用视频教程
 
-纯小白照着视频做就行：**[▶ 住宅守护部署视频教程（YouTube）](https://www.youtube.com/watch?v=66eOYVhqXUo)**（完整教程，从头看）
+纯小白照着视频做就行：**[▶ 住宅守护使用视频教程（YouTube）](https://www.youtube.com/watch?v=66eOYVhqXUo)**（完整教程，从头看）
 
 三步上手：
 
