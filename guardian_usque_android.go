@@ -30,6 +30,7 @@ import (
 	"crypto/x509/pkix"
 	"encoding/base64"
 	"fmt"
+	"io"
 	"math/big"
 	"net"
 	"os"
@@ -43,7 +44,7 @@ import (
 )
 
 const (
-	usqueConnectSNI = "consumer-masque.cloudflareclient.com"
+	usqueConnectSNI = defaultWarpSNI
 	usqueConnectURI = "https://cloudflareaccess.com"
 	usqueMTU        = 1280
 )
@@ -139,9 +140,11 @@ func usqueCandidates(eps []masqueEndpoint) []masqueEndpoint {
 }
 
 type usqueAttempt struct {
-	ep   masqueEndpoint
-	h2   bool
-	name string
+	ep       masqueEndpoint
+	h2       bool
+	name     string
+	sni      string // v61.3 SNI 轮换
+	fragment bool   // v61.3 H2 分片握手
 }
 
 // usqueAttempts 每条端点 H3 紧跟自己的 H2 真交错（v59 修截断丢 H2）：
@@ -154,7 +157,26 @@ func usqueAttempts(eps []masqueEndpoint) []usqueAttempt {
 		if sp.h2 {
 			proto = "H2"
 		}
-		out = append(out, usqueAttempt{sp.ep, sp.h2, sp.ep.Label + "·" + proto + " " + sp.ep.addr()})
+		out = append(out, usqueAttempt{ep: sp.ep, h2: sp.h2, name: sp.ep.Label + "·" + proto + " " + sp.ep.addr(), sni: defaultWarpSNI})
+	}
+	// v61.3 兜底竞速（默认名全灭才轮到，不挡首连）：
+	// 前 3 条端点换 SNI 名字 H2/H3，再加 H2 分片握手。
+	top := eps
+	if len(top) > 3 {
+		top = top[:3]
+	}
+	alts := availableSNIs()
+	if len(alts) > 2 {
+		alts = alts[:2]
+	}
+	for _, sni := range alts {
+		for _, ep := range top {
+			out = append(out, usqueAttempt{ep: ep, h2: true, name: ep.Label + "·H2 " + ep.addr() + " SNI=" + sni, sni: sni})
+			out = append(out, usqueAttempt{ep: ep, h2: false, name: ep.Label + "·H3 " + ep.addr() + " SNI=" + sni, sni: sni})
+		}
+	}
+	for _, ep := range top {
+		out = append(out, usqueAttempt{ep: ep, h2: true, name: ep.Label + "·H2 " + ep.addr() + " 分片握手", sni: defaultWarpSNI, fragment: true})
 	}
 	return out
 }
@@ -204,6 +226,15 @@ func usqueTLSConfig(acct *masqueAccount) (*tls.Config, error) {
 	return api.PrepareTlsConfig(priv, peerPub, cert, usqueConnectSNI, false)
 }
 
+func usqueTLSConfigSNI(acct *masqueAccount, sni string) (*tls.Config, error) {
+	cfg, err := usqueTLSConfig(acct)
+	if err != nil {
+		return nil, err
+	}
+	cfg.ServerName = sni
+	return cfg, nil
+}
+
 // androidWarpStart v44 安卓连接①：usque 引擎直连，不走 Mihomo。
 // opMu 已由 warpStart 持有；断开走 forceStopAll 不等 opMu。
 func androidWarpStart() error {
@@ -249,13 +280,29 @@ func androidWarpStart() error {
 		} else {
 			endpoint = &net.UDPAddr{IP: ip, Port: at.ep.Port}
 		}
+		attemptTLS := tlsConfig
+		if at.sni != "" && at.sni != defaultWarpSNI {
+			if c, e := usqueTLSConfigSNI(acct, at.sni); e == nil {
+				attemptTLS = c
+			}
+		}
+		var fragClose func()
+		if at.fragment && at.h2 {
+			if proxyAddr, closeFn, e := startFragmentProxy(at.ep); e == nil {
+				endpoint = proxyAddr
+				fragClose = closeFn
+			}
+		}
 		ctx, cancel := context.WithTimeout(opCtx, 8*time.Second)
 		start := time.Now()
-		cleanup, ipConn, rsp, err := api.ConnectTunnel(ctx, tlsConfig,
+		cleanup, ipConn, rsp, err := api.ConnectTunnel(ctx, attemptTLS,
 			usqueQUICConfig(), // v49 BBR + 大窗口
 			usqueConnectURI, endpoint, at.h2)
 		cancel()
 		if err != nil {
+			if fragClose != nil {
+				fragClose()
+			}
 			lastErr = err
 			results[at.name] = delayRes{name: at.name, err: err}
 			publishEndpointRank(cands, results, "")
@@ -273,8 +320,16 @@ func androidWarpStart() error {
 			usqueDiag("握手被拒 端点=%s 协议=%s 状态=%s", at.name, proto, status)
 			ipConn.Close()
 			cleanup()
+			if fragClose != nil {
+				fragClose()
+			}
 			continue
 		}
+		// v61.3 换名才通 = 默认名被认出，冷却 6 小时
+		if at.sni != "" && at.sni != defaultWarpSNI {
+			markSNICut(defaultWarpSNI)
+		}
+		setCurrentSNI(at.sni)
 		delay := int(time.Since(start).Milliseconds())
 		results[at.name] = delayRes{name: at.name, delay: delay}
 		publishEndpointRank(cands, results, at.name)
@@ -289,7 +344,12 @@ func androidWarpStart() error {
 			return err
 		}
 		engCtx, engCancel := context.WithCancel(context.Background())
-		eng := &usqueEngine{cancel: engCancel, cleanup: cleanup, ipConn: ipConn, tun: tun, done: make(chan struct{}), acctV4: net.ParseIP(stripAddrPrefix(acct.V4))}
+		engCleanup := cleanup
+		if fragClose != nil {
+			orig := cleanup
+			engCleanup = func() { orig(); fragClose() }
+		}
+		eng := &usqueEngine{cancel: engCancel, cleanup: engCleanup, ipConn: ipConn, tun: tun, done: make(chan struct{}), acctV4: net.ParseIP(stripAddrPrefix(acct.V4))}
 		usqueMu.Lock()
 		usqueActive = eng
 		usqueMu.Unlock()
@@ -427,4 +487,61 @@ func usquePump(ctx context.Context, eng *usqueEngine) {
 		guardian.mu.Unlock()
 		stopUsqueEngine()
 	}
+}
+
+// startFragmentProxy v61.3 H2 分片握手：本地 TCP 中转，把首个
+// ClientHello 切成小段分开发出，中间设备拼不出完整握手特征。
+// 只借思路自己实现。返回代理地址与关闭函数。
+func startFragmentProxy(ep masqueEndpoint) (net.Addr, func(), error) {
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		return nil, nil, err
+	}
+	done := make(chan struct{})
+	go func() {
+		for {
+			c, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			go func(c net.Conn) {
+				defer c.Close()
+				up, err := net.DialTimeout("tcp", ep.addr(), 8*time.Second)
+				if err != nil {
+					return
+				}
+				defer up.Close()
+				go func() { io.Copy(c, up) }()
+				buf := make([]byte, 4096)
+				n, err := c.Read(buf)
+				if err != nil {
+					return
+				}
+				// 首包切碎：前 64 字节逐段 8 字节 + 小间隔，其余整发
+				head := buf[:n]
+				cut := 64
+				if len(head) < cut {
+					cut = len(head)
+				}
+				for i := 0; i < cut; i += 8 {
+					end := i + 8
+					if end > cut {
+						end = cut
+					}
+					if _, err := up.Write(head[i:end]); err != nil {
+						return
+					}
+					time.Sleep(10 * time.Millisecond)
+				}
+				if len(head) > cut {
+					if _, err := up.Write(head[cut:]); err != nil {
+						return
+					}
+				}
+				io.Copy(up, c)
+			}(c)
+		}
+	}()
+	_ = done
+	return ln.Addr(), func() { ln.Close() }, nil
 }

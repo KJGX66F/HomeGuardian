@@ -2572,7 +2572,12 @@ func guardianStatus() map[string]interface{} {
 		// 双连接状态（v17）
 		"warpOn": guardian.warpOn, "warpStarting": guardian.warpStarting,
 		"warpPhase": guardian.warpPhase, "warpPct": guardian.warpPct, "portNote": guardian.portNote, "warpFront": guardian.warpFront,
-		"warpDelay": guardian.warpDelay, "warpExitIP": guardian.warpExitIP,
+		"warpDelay": guardian.warpDelay, "warpExitIP": guardian.warpExitIP, "warpSNI": func() string {
+			if v := getCurrentSNI(); v != "" {
+				return v
+			}
+			return sniFromFrontName(guardian.warpFront)
+		}(),
 		"warpError": guardian.warpError, "warpResults": frontResultsOrEmpty(guardian.warpResults),
 		"ipPref": loadEndpointSetting().ipPref(), "endpointRank": func() []endpointRankItem {
 			if guardian.endpointRank == nil {

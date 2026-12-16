@@ -8,7 +8,7 @@ import (
 
 // v55 减负保留（日志/嗅探/进程）；MTU1400 与聚合已于 v56 回退。
 func TestV55SlimmingKept(t *testing.T) {
-	if guardianVersion != "v61.2" || guardianVersionLabel != "v61.2" {
+	if guardianVersion != "v61.3" || guardianVersionLabel != "v61.3" {
 		t.Fatalf("version=%s/%s", guardianVersion, guardianVersionLabel)
 	}
 	masque := []frontProxy{{Name: "IPv6·H3 a:443", Block: "  - name: a", Kind: "masque"}}

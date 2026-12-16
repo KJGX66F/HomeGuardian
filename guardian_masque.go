@@ -627,28 +627,51 @@ func masqueFronts() []frontProxy {
 		setMasqueRegStatus("端点池里没有可用端点（官方端点已禁用），检查网络后刷新端点再试")
 		return nil
 	}
-	var out []frontProxy
-	for _, h2 := range []bool{false, true} {
+	build := func(ep masqueEndpoint, h2 bool, sni string) frontProxy {
 		proto := "H3"
 		if h2 {
 			proto = "H2"
 		}
+		name := fmt.Sprintf("%s·%s %s", ep.Label, proto, ep.addr())
+		if ep.Label == "投稿中继" {
+			name += "（第三方）"
+		}
+		if sni != defaultWarpSNI {
+			name += " SNI=" + sni // v61.3 轮换条目，面板可显示当前 SNI
+		}
+		block := fmt.Sprintf("  - name: %q\n    type: masque\n    server: %q\n    port: %d\n", name, ep.Host, ep.Port)
+		if h2 {
+			block += "    network: h2\n"
+		}
+		block += fmt.Sprintf("    sni: %s\n    private-key: %q\n    public-key: %q\n    ip: %s/32\n",
+			sni, acct.PrivateKey, acct.PublicKey, acct.V4)
+		if acct.V6 != "" {
+			block += fmt.Sprintf("    ipv6: %s/128\n", acct.V6)
+		}
+		block += "    handshake-timeout: 5\n    udp: true\n    mtu: 1280\n    congestion-controller: bbr\n    cwnd: 64\n    bbr-profile: standard" // v58 定版：外层BBR标准档，内层默认cubic不写ip-stack
+		return frontProxy{Name: name, Block: block, Kind: "masque"}
+	}
+	var out []frontProxy
+	for _, h2 := range []bool{false, true} {
 		for _, ep := range eps {
-			name := fmt.Sprintf("%s·%s %s", ep.Label, proto, ep.addr())
-			if ep.Label == "投稿中继" {
-				name += "（第三方）"
+			out = append(out, build(ep, h2, defaultWarpSNI))
+		}
+	}
+	// v61.3 SNI 轮换兜底：默认名全灭才轮到（竞速优先级靠后），
+	// 前 6 条端点 × 前 2 个未冷却名字 × H2/H3。
+	alts := availableSNIs()
+	if len(alts) > 2 {
+		alts = alts[:2]
+	}
+	top := eps
+	if len(top) > 6 {
+		top = top[:6]
+	}
+	for _, sni := range alts {
+		for _, h2 := range []bool{true, false} {
+			for _, ep := range top {
+				out = append(out, build(ep, h2, sni))
 			}
-			block := fmt.Sprintf("  - name: %q\n    type: masque\n    server: %q\n    port: %d\n", name, ep.Host, ep.Port)
-			if h2 {
-				block += "    network: h2\n"
-			}
-			block += fmt.Sprintf("    sni: consumer-masque.cloudflareclient.com\n    private-key: %q\n    public-key: %q\n    ip: %s/32\n",
-				acct.PrivateKey, acct.PublicKey, acct.V4)
-			if acct.V6 != "" {
-				block += fmt.Sprintf("    ipv6: %s/128\n", acct.V6)
-			}
-			block += "    handshake-timeout: 5\n    udp: true\n    mtu: 1280\n    congestion-controller: bbr\n    cwnd: 64\n    bbr-profile: standard" // v58 定版：外层BBR标准档，内层默认cubic不写ip-stack
-			out = append(out, frontProxy{Name: name, Block: block, Kind: "masque"})
 		}
 	}
 	return out

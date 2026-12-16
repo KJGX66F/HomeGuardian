@@ -10,7 +10,7 @@ import (
 // v61 回归：观众单段全灭（188.114.96-99 H2 重置/H3 超时）时，
 // 池子必须有跨段/跨前缀兜底且首波竞速就跨段；安卓 H2 不被截断。
 func TestV59DiverseEndpoints(t *testing.T) {
-	if guardianVersion != "v61.2" {
+	if guardianVersion != "v61.3" {
 		t.Fatalf("version=%s", guardianVersion)
 	}
 	t.Setenv("FVG_DATA_DIR", t.TempDir())
@@ -109,7 +109,7 @@ func TestV59DiverseEndpoints(t *testing.T) {
 		t.Fatal("android attempts must interleave")
 	}
 	m, _ := os.ReadFile("android-app/AndroidManifest.xml")
-	if !strings.Contains(string(m), `versionCode="612"`) || !strings.Contains(string(m), "0.61.2") {
+	if !strings.Contains(string(m), `versionCode="613"`) || !strings.Contains(string(m), "0.61.3") {
 		t.Fatal("android version not 59")
 	}
 }

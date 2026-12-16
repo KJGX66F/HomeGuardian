@@ -9,7 +9,7 @@ import (
 )
 
 func TestV58Final(t *testing.T) {
-	if guardianVersion != "v61.2" || guardianVersionLabel != "v61.2" {
+	if guardianVersion != "v61.3" || guardianVersionLabel != "v61.3" {
 		t.Fatalf("version=%s/%s", guardianVersion, guardianVersionLabel)
 	}
 	b, _ := os.ReadFile("guardian_masque.go")
@@ -22,7 +22,7 @@ func TestV58Final(t *testing.T) {
 		t.Fatal("inner ip-stack must stay default cubic")
 	}
 	m, _ := os.ReadFile("android-app/AndroidManifest.xml")
-	if !strings.Contains(string(m), `versionCode="612"`) || !strings.Contains(string(m), "0.61.2") {
+	if !strings.Contains(string(m), `versionCode="613"`) || !strings.Contains(string(m), "0.61.3") {
 		t.Fatal("android version not 58")
 	}
 	// DNS UDP 端口被占时自愈换端口，YAML 用新端口

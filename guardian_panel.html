@@ -481,7 +481,7 @@ function poll(){
       if(startGuardScope==='home' && !homeOn){homeStarting=true; if(!d.homePhase)d.homePhase='正在重新连接住宅守护…'; if(!d.homePct)d.homePct=5;}
     }
     document.getElementById('wExitIP').textContent=d.warpExitIP||'未测';
-    document.getElementById('wFront').textContent=d.warpFront||'—';
+    document.getElementById('wFront').textContent=(d.warpFront||'—')+(d.warpSNI?' · SNI '+d.warpSNI:'');
     document.getElementById('wDelay').textContent=d.warpDelay?(d.warpDelay+' ms'):'—';
     document.getElementById('gMasqueReg').textContent=d.masqueReg||'—';
     acctCount=(d.warpAccounts||[]).length;

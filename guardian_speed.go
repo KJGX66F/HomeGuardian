@@ -51,6 +51,8 @@ func candidatePriority(name, manual, lastGood string) int {
 		return 3
 	case strings.Contains(name, "官方兜底"):
 		return 90
+	case strings.Contains(name, " SNI="):
+		return 70 // v61.3 SNI 轮换兜底，默认名先连
 	case strings.Contains(name, "投稿中继"):
 		return 80
 	case endpointFamily(name) == "v6":
@@ -84,12 +86,8 @@ func planWarpCandidates(names []string, pref, manual, lastGood string) (h3, h2 [
 	sort.SliceStable(h2, func(i, j int) bool {
 		return candidatePriority(h2[i], manual, lastGood) < candidatePriority(h2[j], manual, lastGood)
 	})
-	if len(h3) > 48 {
-		h3 = h3[:48]
-	}
-	if len(h2) > 12 {
-		h2 = h2[:12]
-	}
+	h3 = capWithSNIReserve(h3, 48)
+	h2 = capWithSNIReserve(h2, 12)
 	return h3, h2
 }
 
@@ -494,4 +492,26 @@ func endpointAddr(name string) string {
 		return last
 	}
 	return ""
+}
+
+// capWithSNIReserve 截断时保底保留最多 4 条 SNI 轮换兜底。
+func capWithSNIReserve(names []string, cap int) []string {
+	if len(names) <= cap {
+		return names
+	}
+	var main, alt []string
+	for _, n := range names {
+		if strings.Contains(n, " SNI=") {
+			alt = append(alt, n)
+		} else {
+			main = append(main, n)
+		}
+	}
+	if len(alt) > 4 {
+		alt = alt[:4]
+	}
+	if len(main) > cap-len(alt) {
+		main = main[:cap-len(alt)]
+	}
+	return append(main, alt...)
 }
