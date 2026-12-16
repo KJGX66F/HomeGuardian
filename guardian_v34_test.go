@@ -43,7 +43,7 @@ func TestV34PanelElements(t *testing.T) {
 	}
 	s := renderGuardianPanel(string(b))
 	for _, want := range []string{
-		"住宅守护 v60", "stopGuardUntil", "正在断开", "已断开",
+		"住宅守护 v61.2", "stopGuardUntil", "正在断开", "已断开",
 		"AndroidBridge.shareBugReport", "正在生成 BUG 报告",
 	} {
 		if !strings.Contains(s, want) {

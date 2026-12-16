@@ -7,11 +7,11 @@ import (
 
 // v27：窗口标题、面板标题、版本标签单点同步，不再漏改旧版本号。
 func TestGuardianVersionSyncV29(t *testing.T) {
-	if guardianVersion != "v60" {
+	if guardianVersion != "v61.2" {
 		t.Fatalf("guardianVersion = %s, want v51", guardianVersion)
 	}
-	if windowTitle != "住宅守护 v60" {
-		t.Fatalf("windowTitle = %q, want 住宅守护 v60", windowTitle)
+	if windowTitle != "住宅守护 v61.2" {
+		t.Fatalf("windowTitle = %q, want 住宅守护 v61", windowTitle)
 	}
 	if !strings.Contains(guardianVersionLabel, guardianVersion) {
 		t.Fatalf("版本标签 %q 应包含 %s", guardianVersionLabel, guardianVersion)

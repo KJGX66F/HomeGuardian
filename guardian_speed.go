@@ -367,6 +367,24 @@ func rankEndpoints(all []delayRes, timeoutMs int, current string) []endpointRank
 	return out
 }
 
+// syncWarpDelayLocked 统一更新当前端点延迟：顶部显示（warpDelay）与
+// 推荐列表当前行必须同源同值。旧版周期复测只改 warpDelay 不改列表，
+// 出现顶部 4002ms、列表 2239ms 对不上。调用方须已持 guardian.mu。
+func (g *guardianState) syncWarpDelayLocked(delay int) {
+	g.warpDelay = delay
+	if delay <= 0 || g.warpFront == "" {
+		return
+	}
+	for i := range g.endpointRank {
+		if g.endpointRank[i].Name == g.warpFront {
+			g.endpointRank[i].Delay = delay
+			g.endpointRank[i].OK = true
+			g.endpointRank[i].Current = true
+			g.endpointRank[i].Note = fmt.Sprintf("延迟 %dms", delay)
+		}
+	}
+}
+
 type endpointRankItem struct {
 	Name        string `json:"name"`
 	Delay       int    `json:"delay"`

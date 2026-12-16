@@ -1433,7 +1433,7 @@ func tryUseWarp(a delayRes, homeOn bool, all []delayRes, timeoutMs int) bool {
 	guardian.warpOn = true
 	guardian.warpFront = a.name
 	guardian.warpProto = endpointProto(a.name)
-	guardian.warpDelay = a.delay
+	guardian.syncWarpDelayLocked(a.delay)
 	guardian.warpExitIP = "" // v35：后台测到再填，不阻塞连接
 	guardian.warpError = ""
 	guardian.endpointRank = rank
@@ -1705,7 +1705,7 @@ func retestWarpCandidates() {
 	exitIP := fetchExitIP()
 	guardian.mu.Lock()
 	guardian.warpFront = best.name
-	guardian.warpDelay = best.delay
+	guardian.syncWarpDelayLocked(best.delay)
 	if exitIP != "" {
 		guardian.warpExitIP = "" // v35：后台测到再填，不阻塞连接
 	}
@@ -2403,7 +2403,7 @@ func (g *guardianState) tick(probeCount int) {
 				if d, err := g.delayTestTimeout(front, 6000); err == nil {
 					g.mu.Lock()
 					if g.warpFront == front {
-						g.warpDelay = d
+						g.syncWarpDelayLocked(d)
 					}
 					g.mu.Unlock()
 				}

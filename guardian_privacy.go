@@ -324,17 +324,43 @@ func buildBugReportWithTimeout(timeout time.Duration) string {
 	}
 }
 
-// partialBugReport 超时部分报告：不读账户文件、不拿连接锁，
-// 只拼版本/时间/内存日志尾并做模式脱敏，保证立刻出得来。
+// partialBugReport 超时部分报告：不读账户文件、不阻塞拿连接锁，
+// 但 v61 起必须含版本/端点池组成/当前协议与端点/最近端点失败明细
+// （wait7541 的兜底报告缺这些，维护者定不了性），只做模式脱敏。
 func partialBugReport(timeout time.Duration) string {
 	var b strings.Builder
 	fmt.Fprintf(&b, "住宅守护 BUG 报告（部分：完整生成超过 %s 已超时，先出这份）\n", timeout)
 	fmt.Fprintf(&b, "生成时间：%s\n版本：%s（%s/%s）\n", time.Now().Format("2006-01-02 15:04:05"), guardianVersionLabel, runtime.GOOS, runtime.GOARCH)
+	fmt.Fprintf(&b, "端点池：%s\n", getEndpointInfo())
 	if guardian.mu.TryLock() {
-		fmt.Fprintf(&b, "最近探活失败：%s；最近探活成功目标：%s；WARP 阶段：%s %d%%；WARP 错误：%s\n",
-			guardian.lastProbeError, guardian.lastProbeTarget, guardian.warpPhase, guardian.warpPct, guardian.warpError)
+		fmt.Fprintf(&b, "当前协议：%s；当前端点：%s；延迟：%dms；出口：%s\n",
+			guardian.warpProto, guardian.warpFront, guardian.warpDelay, guardian.warpExitIP)
+		fmt.Fprintf(&b, "最近探活失败：%s；最近探活成功目标：%s；WARP 阶段：%s %d%%；WARP 错误：%s；最近错误：%s\n",
+			guardian.lastProbeError, guardian.lastProbeTarget, guardian.warpPhase, guardian.warpPct, guardian.warpError, guardian.lastError)
+		b.WriteString("--- 最近端点失败明细 ---\n")
+		fails := 0
+		for _, it := range guardian.endpointRank {
+			if it.OK {
+				continue
+			}
+			fmt.Fprintf(&b, "%s：%s\n", it.Name, it.Note)
+			fails++
+			if fails >= 30 {
+				break
+			}
+		}
+		if fails == 0 {
+			b.WriteString("（无端点失败记录，可能是还没刷新测速）\n")
+		} else if total := len(guardian.endpointRank); total > fails {
+			fmt.Fprintf(&b, "（端点共 %d 条，失败明细先列 %d 条）\n", total, fails)
+		}
+		if len(guardian.warpResults) > 0 {
+			b.WriteString("--- 端点测速结果 ---\n" + strings.Join(guardian.warpResults, "\n") + "\n")
+		}
 		b.WriteString("--- 探活诊断 ---\n" + strings.Join(guardian.probeDiag, "\n") + "\n")
 		guardian.mu.Unlock()
+	} else {
+		b.WriteString("（状态锁忙，端点明细暂缺，请完全退出重开后再抓一次完整报告）\n")
 	}
 	b.WriteString("\n--- 最近内核日志（脱敏）---\n")
 	b.WriteString(tailLines(kernelLogMem.String(), 60))

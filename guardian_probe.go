@@ -293,7 +293,7 @@ func tryWarpTunFallback(a delayRes, all []delayRes) bool {
 	guardian.warpOn = true
 	guardian.warpFront = a.name
 	guardian.warpProto = endpointProto(a.name)
-	guardian.warpDelay = a.delay
+	guardian.syncWarpDelayLocked(a.delay)
 	guardian.probeDiag = append(guardian.probeDiag, "TUN兜底验证 端点="+a.name+" 协议="+endpointProto(a.name))
 	guardian.mu.Unlock()
 	applyTakeover()

@@ -7,10 +7,10 @@ import (
 	"time"
 )
 
-// v60 回归：观众单段全灭（188.114.96-99 H2 重置/H3 超时）时，
+// v61 回归：观众单段全灭（188.114.96-99 H2 重置/H3 超时）时，
 // 池子必须有跨段/跨前缀兜底且首波竞速就跨段；安卓 H2 不被截断。
 func TestV59DiverseEndpoints(t *testing.T) {
-	if guardianVersion != "v60" {
+	if guardianVersion != "v61.2" {
 		t.Fatalf("version=%s", guardianVersion)
 	}
 	t.Setenv("FVG_DATA_DIR", t.TempDir())
@@ -109,12 +109,12 @@ func TestV59DiverseEndpoints(t *testing.T) {
 		t.Fatal("android attempts must interleave")
 	}
 	m, _ := os.ReadFile("android-app/AndroidManifest.xml")
-	if !strings.Contains(string(m), `versionCode="60"`) || !strings.Contains(string(m), "0.60.0") {
+	if !strings.Contains(string(m), `versionCode="612"`) || !strings.Contains(string(m), "0.61.2") {
 		t.Fatal("android version not 59")
 	}
 }
 
-// v60 慢节点兜底 + 自定义端点保存反馈回归（真机 0.4Mbps 被踢全灭、
+// v61 慢节点兜底 + 自定义端点保存反馈回归（真机 0.4Mbps 被踢全灭、
 // 观众自定义端点保存无效）。
 func TestV59SlowHomeFallbackAndManualEndpoint(t *testing.T) {
 	// 慢但有下一条：先试下一条；最后一条慢：接受不判死

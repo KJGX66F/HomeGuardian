@@ -112,7 +112,7 @@ func refreshEndpointsAsync() bool {
 			if r.name == current && r.delay > 0 {
 				curDelay = r.delay
 				guardian.mu.Lock()
-				guardian.warpDelay = r.delay
+				guardian.syncWarpDelayLocked(r.delay)
 				guardian.mu.Unlock()
 			}
 		}
@@ -133,7 +133,7 @@ func refreshEndpointsAsync() bool {
 					guardian.warpFront = picked
 					for _, r := range alive {
 						if r.name == picked {
-							guardian.warpDelay = r.delay
+							guardian.syncWarpDelayLocked(r.delay)
 							curDelay = r.delay
 						}
 					}
@@ -156,7 +156,7 @@ func refreshEndpointsAsync() bool {
 				guardian.mu.Lock()
 				guardian.manualEndpoint = alive[0].name
 				guardian.warpFront = alive[0].name
-				guardian.warpDelay = alive[0].delay
+				guardian.syncWarpDelayLocked(alive[0].delay)
 				guardian.mu.Unlock()
 				saveLastGood(alive[0].name, alive[0].delay)
 				current = alive[0].name

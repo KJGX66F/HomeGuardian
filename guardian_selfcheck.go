@@ -176,7 +176,7 @@ func switchToRecommendedEndpoint() bool {
 			exitIP := fetchExitIP() // v35：锁外测，持锁测出口会堵状态/BUG 接口
 			guardian.mu.Lock()
 			guardian.warpFront = it.Name
-			guardian.warpDelay = it.Delay
+			guardian.syncWarpDelayLocked(it.Delay)
 			guardian.warpExitIP = exitIP
 			guardian.mu.Unlock()
 			saveLastGood(it.Name, it.Delay)

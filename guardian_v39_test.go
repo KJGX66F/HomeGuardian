@@ -40,7 +40,7 @@ func TestV39InterleaveProto(t *testing.T) {
 
 // v39：版本同步 + 90 秒预算剩余可算。
 func TestV39VersionAndBudget(t *testing.T) {
-	if guardianVersion != "v60" || guardianVersionLabel != "v60" {
+	if guardianVersion != "v61.2" || guardianVersionLabel != "v61.2" {
 		t.Fatalf("版本未升 v44: %s %s", guardianVersion, guardianVersionLabel)
 	}
 	if connectBudget != 90*time.Second {

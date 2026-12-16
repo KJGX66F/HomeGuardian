@@ -9,7 +9,7 @@ import (
 func TestV60ThroughputSteadyAndDelaySync(t *testing.T) {
 	for file, wants := range map[string][]string{
 		"guardian_v54.go":     {"len(tops) < 5", "800*time.Millisecond", "steadyBytes"},
-		"guardian_refresh.go": {"guardian.warpDelay = r.delay", "saveLastGood(picked, curDelay)"},
+		"guardian_refresh.go": {"guardian.syncWarpDelayLocked(r.delay)", "saveLastGood(picked, curDelay)"},
 		"guardian_masque.go":  {"congestion-controller: bbr", "cwnd: 64", "mtu: 1280"},
 	} {
 		b, err := os.ReadFile(file)

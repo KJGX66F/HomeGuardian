@@ -98,7 +98,7 @@ func TestV36BugReportAlwaysFile(t *testing.T) {
 	}
 	s := renderGuardianPanel(string(b))
 	for _, want := range []string{
-		"住宅守护 v60", "renderStoppedUI", "forceStopFetch", "15000",
+		"住宅守护 v61.2", "renderStoppedUI", "forceStopFetch", "15000",
 		"localFallbackBugReport", "本地兜底报告",
 		"AndroidBridge.shareBugReport(localFallbackBugReport())",
 		"住宅守护-BUG报告-本地兜底.txt", "8000",

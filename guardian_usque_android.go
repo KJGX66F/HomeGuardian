@@ -298,7 +298,7 @@ func androidWarpStart() error {
 		guardian.mu.Lock()
 		guardian.warpOn = true
 		guardian.warpFront = at.name
-		guardian.warpDelay = delay
+		guardian.syncWarpDelayLocked(delay)
 		guardian.warpProto = proto
 		guardian.vpnOn = true
 		guardian.vpnVerified = true

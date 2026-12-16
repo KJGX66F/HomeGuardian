@@ -352,7 +352,7 @@ input[type=number]{width:200px}
 </div></div>
 <div id="toast"></div>
 <script>
-var gCC='JP', gCCManual=false, gNodeIP='', lastPreload=null, curCountry='', warpOn=false, warpStarting=false, homeOn=false, homeStarting=false, settingsFilled=false, canHome=false;
+var gCC='JP', gCCManual=false, gNodeIP='', lastPreload=null, curCountry='', warpOn=false, warpStarting=false, homeOn=false, homeStarting=false, settingsFilled=false, canHome=false, lastStatus=null;
 function toast(msg){var t=document.getElementById('toast');t.textContent=msg;t.style.display='block';setTimeout(function(){t.style.display='none';},3000);}
 var ccLabels={JP:'日本',US:'美国',KR:'韩国',GB:'英国',DE:'德国'};
 function homeLocked(){return homeOn||homeStarting;}
@@ -446,6 +446,7 @@ document.getElementById('acctImportFile').onchange=function(){
   rd.readAsText(f);
 };
 document.getElementById('btnAcctImport').onclick=function(){
+  var wasFirst=(acctCount===0);
   var text=document.getElementById('acctImportText').value.trim();
   if(!text){toast('先粘贴密钥 JSON 或选文件');return;}
   fetch('/api/guardian/accounts/import',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({
@@ -453,7 +454,7 @@ document.getElementById('btnAcctImport').onclick=function(){
     name:document.getElementById('acctImportName').value.trim(),
     makeCurrent:document.getElementById('acctImportCurrent').checked
   })}).then(function(r){return r.json();}).then(function(d){
-    if(d.ok){toast('导入成功 '+d.count+' 个账户');document.getElementById('acctImportText').value='';}
+    if(d.ok){toast('导入成功 '+d.count+' 个账户');document.getElementById('acctImportText').value='';if(wasFirst)gotoPage('home');}
     else toast(d.error||'导入失败');
     poll();
   });
@@ -462,6 +463,7 @@ var stopGuardUntil=0, stopGuardScope='all'; // v36 断开守卫：all=全断 hom
 var startGuardUntil=0, startGuardScope=''; // v37 重连守卫：只挡旧轮询拨回，不挡手动拨开关
 function poll(){
   fetch('/api/guardian/status').then(function(r){return r.json();}).then(function(d){
+    lastStatus=d; // v61：本地兜底报告靠它带端点明细
     warpOn=!!d.warpOn; warpStarting=!!d.warpStarting && !warpOn;
     homeOn=!!d.homeOn; homeStarting=!!d.homeStarting && !homeOn;
     // v36：断开守卫 15 秒，后端确认全关就提前解除；守卫期内轮询
@@ -716,7 +718,7 @@ document.querySelectorAll('.navitem').forEach(function(n){
     document.getElementById('page-'+n.dataset.page).classList.add('on');
   };
 });
-var connectAll=false, lastTraffic=null, lastTrafficAt=0, connSince=0;
+var connectAll=false, connectAllHome=false, connectAllHomeSeen=false, homeFailNote=false, lastTraffic=null, lastTrafficAt=0, connSince=0;
 function fmtRate(bps){
   if(bps<1024) return Math.round(bps)+' B/s';
   if(bps<1048576) return (bps/1024).toFixed(1)+' KB/s';
@@ -766,9 +768,18 @@ function renderHome(d){
   document.getElementById('trTime').textContent=connSince?fmtDur((now-connSince)/1000):'—';
   // 一键连接：①通了自动开②
   if(connectAll && warpOn && !homeOn && !homeStarting){
-    connectAll=false;
+    connectAll=false; connectAllHome=true; connectAllHomeSeen=false; homeFailNote=false;
     setTimeout(startHome,400);
   }
+  // v61.2 一键连接住宅失败：WARP保持连接可用，提示去住宅页手动刷新/手动连接
+  if(connectAllHome && homeStarting) connectAllHomeSeen=true;
+  if(homeOn){connectAllHome=false;homeFailNote=false;}
+  if(connectAllHome && connectAllHomeSeen && warpOn && !homeOn && !homeStarting && d.lastError){
+    connectAllHome=false; homeFailNote=true;
+    toast('住宅没连上，WARP 保持连接可正常使用。去住宅页手动刷新住宅，再手动连接。');
+  }
+  if(homeFailNote && warpOn && !homeOn) document.getElementById('homeDelay').textContent='住宅没连上，WARP 保持连接可正常使用。去住宅页手动刷新住宅，再手动连接。';
+  if(!warpOn && !homeOn) homeFailNote=false;
   if(connectAll && !warpOn && !warpStarting && d.warpError) connectAll=false;
 }
 
@@ -882,13 +893,13 @@ document.getElementById('btnAcctRefresh').onclick=function(){poll();toast('账�
 document.getElementById('btnLogRefresh').onclick=function(){poll();toast('日志已刷新');};
 
 // ---- 首次欢迎提示 + 危险区（重置/卸载先说清后果） ----
+function gotoPage(page){document.querySelectorAll('.navitem').forEach(function(x){x.classList.toggle('on',x.dataset.page===page);});document.querySelectorAll('.page').forEach(function(p){p.classList.toggle('on',p.id==='page-'+page);});}
 function showWelcome(){document.getElementById('welcomeMask').style.display='flex';}
 function hideWelcome(){document.getElementById('welcomeMask').style.display='none';}
 document.getElementById('btnWelcomeLater').onclick=function(){welcomeDismissed=true;hideWelcome();toast('好的，先看界面；拨连接开关时会再提示注册');};
 document.getElementById('btnWelcomeImport').onclick=function(){
   welcomeDismissed=true;hideWelcome();
-  document.querySelectorAll('.navitem').forEach(function(x){x.classList.toggle('on',x.dataset.page==='acct');});
-  document.querySelectorAll('.page').forEach(function(p){p.classList.toggle('on',p.id==='page-acct');});
+  gotoPage('acct');
   var box=document.getElementById('acctImportBox'); box.open=true;
   document.getElementById('acctImportText').focus();
   toast('把密钥 JSON 粘贴进来，或选文件导入');
@@ -900,7 +911,7 @@ document.getElementById('btnWelcomeRegister').onclick=function(){
   fetch('/api/guardian/accounts/register',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({name:'默认账户'})})
     .then(function(r){return r.json();})
     .then(function(d){
-      if(d.ok){hideWelcome();toast('✅ WARP 账户「'+d.name+'」'+(d.note||'已注册并保存，下次打开直接用，不用重新注册'));}
+      if(d.ok){hideWelcome();gotoPage('home');toast('✅ WARP 账户「'+d.name+'」已注册并保存，下次打开直接用，点大按钮一键连接（WARP + 住宅）');}
       else document.getElementById('welcomeErr').textContent='注册失败：'+(d.error||'未知错误')+'。可重试，或导入已有密钥。';
     })
     .catch(function(){document.getElementById('welcomeErr').textContent='注册请求失败，检查网络后重试。';})
@@ -978,18 +989,34 @@ function fetchBugReport(){
 }
 function localFallbackBugReport(){
   // v36 本地兜底报告：后端生成超时/失败也必出文件，不只弹失败提示
+  // v61：必须含版本/端点池组成/当前协议与端点/最近端点失败明细
+  // （wait7541 的兜底报告缺这些定不了性），并做模式脱敏。
+  var d=lastStatus||{};
+  var fails=(d.endpointRank||[]).filter(function(it){return !it.ok;}).slice(0,30)
+    .map(function(it){return it.name+'：'+(it.note||'失败');});
   var lines=['住宅守护 BUG 报告（本地兜底报告：后端生成超时，先出这份）',
     '生成时间：'+new Date().toLocaleString(),
     '页面标题：'+document.title,
+    '版本：'+(d.version||document.title),
+    '端点池：'+(d.endpointInfo||'（未知）'),
+    '当前协议：'+(d.warpProto||'（未知）')+'；当前端点：'+(d.warpFront||'（无）')+'；延迟：'+(d.warpDelay?d.warpDelay+'ms':'—')+'；出口：'+(d.warpExitIP||'未测'),
     'WARP开关：'+(warpOn?'开':(warpStarting?'连接中':'关')),
     '住宅开关：'+(homeOn?'开':(homeStarting?'连接中':'关')),
     'WARP状态：'+(document.getElementById('swWarpDesc')||{}).textContent,
     '住宅状态：'+(document.getElementById('swHomeDesc')||{}).textContent,
     '首页状态：'+(document.getElementById('circleState')||{}).textContent+' '+(document.getElementById('circleSub')||{}).textContent,
+    'WARP错误：'+(d.warpError||'')+'；最近错误：'+(d.lastError||''),
+    '--- 最近端点失败明细 ---',
+    fails.length?fails.join('\n'):'（无端点失败记录，可能是还没刷新测速）',
+    '--- 端点测速结果 ---',
+    (d.warpResults||[]).join('\n')||'（无）',
     '--- 最近内核日志（页面可见部分）---',
     ((document.getElementById('gLog')||{}).textContent||'').slice(-4000),
-    '说明：本报告不含密钥/订阅链接。'];
-  return lines.join('\n');
+    '说明：本报告已脱敏，不含密钥/订阅链接。'];
+  return lines.join('\n')
+    .replace(/([?&](?:token|key|secret|uuid|password)=)[^&\s]+/gi,'$1')
+    .replace(/(authorization\s*[:=]\s*bearer\s+)[A-Za-z0-9._\-]+/gi,'$1')
+    .replace(/[A-Za-z0-9+/]{60,}={0,2}/g,'');
 }
 function bugReportSave(){
   // v34 安卓：保存到下载目录 + 系统分享面板（WebView 复制/下载都不可靠）

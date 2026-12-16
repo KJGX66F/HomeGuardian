@@ -49,7 +49,7 @@ func TestOpCancelV32(t *testing.T) {
 // v32：面板退出文案安卓改准 + 完整退出桥，版本 v32。
 func TestPanelExitAndroidV32(t *testing.T) {
 	html := renderGuardianPanel(guardianPanelHTML)
-	for _, want := range []string{"住宅守护 v60", "AndroidBridge.exitApp", "VPN 已拆除、网络已恢复", "完全退出"} {
+	for _, want := range []string{"住宅守护 v61.2", "AndroidBridge.exitApp", "VPN 已拆除、网络已恢复", "完全退出"} {
 		if !strings.Contains(html, want) {
 			t.Fatalf("面板缺 v32 元素 %q", want)
 		}
