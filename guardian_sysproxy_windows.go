@@ -75,7 +75,23 @@ func sysProxyRestore() {
 		regSet("ProxyEnable", "REG_DWORD", "1")
 	} else {
 		regSet("ProxyEnable", "REG_DWORD", "0")
+		regSet("ProxyServer", "REG_SZ", "") // v61.6 不留死地址
 	}
 	sysProxySaved = false
 	sysProxyRefresh()
+}
+
+// sysProxyCleanupStale v61.6 启动清理上次异常退出(崩溃/任务管理器强杀)
+// 残留的系统代理：只清指向本软件默认混合端口的，别人 VPN 的不动。
+func sysProxyCleanupStale() {
+	sysProxyMu.Lock()
+	defer sysProxyMu.Unlock()
+	if sysProxySaved {
+		return
+	}
+	if regQuery("ProxyServer") == "127.0.0.1:17890" && regQuery("ProxyEnable") == "0x1" {
+		regSet("ProxyEnable", "REG_DWORD", "0")
+		regSet("ProxyServer", "REG_SZ", "")
+		sysProxyRefresh()
+	}
 }

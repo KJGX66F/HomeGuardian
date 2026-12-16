@@ -7,7 +7,7 @@ import (
 )
 
 func TestV57EndpointSwitch(t *testing.T) {
-	if guardianVersion != "v61.3" || guardianVersionLabel != "v61.3" {
+	if guardianVersion != "v61.7" || guardianVersionLabel != "v61.7" {
 		t.Fatalf("version=%s/%s", guardianVersion, guardianVersionLabel)
 	}
 	t.Setenv("FVG_DATA_DIR", t.TempDir())
@@ -26,16 +26,14 @@ func TestV57EndpointSwitch(t *testing.T) {
 	if len(v4) < 4 || note == "" {
 		t.Fatalf("v4 supplement len=%d note=%q", len(v4), note)
 	}
-	// IPv6：只显示 IPv6
+	// IPv6：IPv6 为主 + IPv4 兜底（v61.7，无 IPv6 连通时不全灭）
 	v6, _ := supplementEndpointsForPref(mixed, endpointSetting{AccountType: "warp", IPPref: "v6"})
 	// v61：IPv6 多前缀快照常驻合并，不再只有订阅 1 条
 	if len(v6) < 10 {
 		t.Fatalf("v6 pool=%v", v6)
 	}
-	for _, ep := range v6 {
-		if endpointHostFamily(ep.Host) != "v6" {
-			t.Fatalf("v6 pool contains %s", ep.addr())
-		}
+	if countIPv4Endpoints(v6) < 4 {
+		t.Fatalf("v6 pool must keep IPv4 fallback: %v", v6)
 	}
 	// 自动：混合且 IPv4 补齐
 	auto, _ := supplementEndpointsForPref(mixed, endpointSetting{AccountType: "warp", IPPref: "auto"})
@@ -84,7 +82,7 @@ func TestV57EndpointSwitch(t *testing.T) {
 	}
 	// 安卓版本号同步 57（未重打）
 	m, _ := os.ReadFile("android-app/AndroidManifest.xml")
-	if !strings.Contains(string(m), `versionCode="613"`) || !strings.Contains(string(m), "0.61.3") {
+	if !strings.Contains(string(m), `versionCode="617"`) || !strings.Contains(string(m), "0.61.7") {
 		t.Fatal("android version not synced to 57")
 	}
 }

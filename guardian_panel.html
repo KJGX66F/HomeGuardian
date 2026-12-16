@@ -287,6 +287,8 @@ input[type=number]{width:200px}
 <div class="switchrow"><div class="txt"><div class="t">全局代理</div><div class="d">全部流量走隧道，出口统一；国内软件可能变慢或发不出消息</div></div><button class="sw" data-route="global" aria-label="全局代理"></button></div>
 <div class="switchrow"><div class="txt"><div class="t">全局直连</div><div class="d">连接保持但流量不走隧道，等于临时关掉代理效果</div></div><button class="sw" data-route="direct" aria-label="全局直连"></button></div>
 <p class="line muted" id="routeLine">当前：智能分流</p>
+<div class="switchrow"><div class="txt"><div class="t">强制 Psiphon 应急（测试）</div><div class="d">开：跳过 MASQUE 直接走 Psiphon 应急；关：仅 MASQUE 全端点全灭才自动切。正常连接不受影响</div></div><button class="sw" id="swPsiphonForce" aria-label="强制Psiphon应急"></button></div>
+<p class="line muted" id="psiphonLine"></p>
 </div><div class="card">
 <details open>
 <summary>端点设置（订阅已内置）</summary>
@@ -1058,4 +1060,5 @@ document.getElementById('btnBugCopy').onclick=function(){
 };
 
 poll(); setInterval(poll,2000);
+document.getElementById('swPsiphonForce').onclick=function(){var on=!this.classList.contains('on');fetch('/api/guardian/psiphon/force?on='+(on?'1':'0'),{method:'POST'}).then(function(){poll();});};
 </script></body></html>

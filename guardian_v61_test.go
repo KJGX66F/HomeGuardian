@@ -27,7 +27,7 @@ func TestV61PartialBugReportHasEndpointDetail(t *testing.T) {
 
 	r := partialBugReport(time.Second)
 	for _, want := range []string{
-		"版本：v61.3", "端点池：投稿中继 1条", "当前协议：h3",
+		"版本：v61.7", "端点池：投稿中继 1条", "当前协议：h3",
 		"当前端点：IPv6·H3", "最近端点失败明细",
 		"188.114.96.1:443：拨号失败", "已脱敏",
 	} {
@@ -50,7 +50,7 @@ func TestV61PanelFallbackHasEndpointDetail(t *testing.T) {
 	}
 }
 
-// v61.3：恢复 v60 逻辑，首次注册/导入后回首页一键连接；一键住宅
+// v61.2：恢复 v60 逻辑，首次注册/导入后回首页一键连接；一键住宅
 // 失败保持 WARP 可用并提示去住宅页手动刷新、手动连接。
 func TestV61FirstRegisterGoesHomeOneClick(t *testing.T) {
 	html := renderGuardianPanel(guardianPanelHTML)

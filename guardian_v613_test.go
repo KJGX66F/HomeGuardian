@@ -40,7 +40,7 @@ func TestV613CapReserve(t *testing.T) {
 }
 
 func TestV613Version(t *testing.T) {
-	if guardianVersion != "v61.3" {
+	if guardianVersion != "v61.7" {
 		t.Fatalf("version=%s", guardianVersion)
 	}
 }

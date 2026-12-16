@@ -54,7 +54,7 @@ func TestBugReportLogFirstV51(t *testing.T) {
 }
 
 func TestV51WiringAndVersion(t *testing.T) {
-	if guardianVersion != "v61.3" || guardianVersionLabel != "v61.3" {
+	if guardianVersion != "v61.7" || guardianVersionLabel != "v61.7" {
 		t.Fatalf("version = %s/%s, want v61", guardianVersion, guardianVersionLabel)
 	}
 	b, err := os.ReadFile("guardian_home_android.go")
@@ -70,7 +70,7 @@ func TestV51WiringAndVersion(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(string(m), `android:versionCode="613"`) || !strings.Contains(string(m), "0.61.3-prototype") {
+	if !strings.Contains(string(m), `android:versionCode="617"`) || !strings.Contains(string(m), "0.61.7-prototype") {
 		t.Fatal("manifest 版本未升 v61")
 	}
 }

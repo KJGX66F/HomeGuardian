@@ -10,16 +10,16 @@ import (
 )
 
 func TestV47Version(t *testing.T) {
-	if guardianVersion != "v61.3" || guardianVersionLabel != "v61.3" {
+	if guardianVersion != "v61.7" || guardianVersionLabel != "v61.7" {
 		t.Fatalf("version = %s/%s, want v51", guardianVersion, guardianVersionLabel)
 	}
 	manifest, err := os.ReadFile("android-app/AndroidManifest.xml")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(string(manifest), `android:versionCode="613"`) ||
-		!strings.Contains(string(manifest), `android:versionName="0.61.3-prototype"`) {
-		t.Fatal("manifest 版本不是 59 / 0.61.3-prototype")
+	if !strings.Contains(string(manifest), `android:versionCode="617"`) ||
+		!strings.Contains(string(manifest), `android:versionName="0.61.7-prototype"`) {
+		t.Fatal("manifest 版本不是 59 / 0.61.7-prototype")
 	}
 }
 

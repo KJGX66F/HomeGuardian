@@ -144,9 +144,14 @@ func endpointSourceLabel(name string) string {
 func planWarpRaceCandidates(names []string, pref, manual, lastGood string, ipv6Available bool) []string {
 	pref = normalizeIPPref(pref)
 	var filtered []string
+	var v4Fallback []string // v61.5 IPv6 模式的 IPv4 兜底（见函数尾）
 	for _, n := range names {
 		if endpointNameIsOfficial(n) {
 			continue // v41 官方段永不入选
+		}
+		if pref == "v6" && endpointFamily(n) == "v4" {
+			v4Fallback = append(v4Fallback, n)
+			continue
 		}
 		if pref != "auto" && endpointFamily(n) != pref {
 			continue
@@ -247,6 +252,28 @@ func planWarpRaceCandidates(names []string, pref, manual, lastGood string, ipv6A
 		if !progress {
 			break
 		}
+	}
+	if len(v4Fallback) > 0 {
+		// v61.5：IPv6 模式优先试 IPv6，但 IPv4 兜底必须进连接计划
+		// （观众无 IPv6 连通时 IPv6 全 unreachable、池中又无 IPv4
+		// 就全灭）。兜底插在前两波（32 条）之后、第三波内，
+		// pickWarpLocked 最多测 48 条，插太后会被截断轮不到；
+		// IPv6 不足 32 条时直接接在后面。手动选的 IPv4 由
+		// pickWarpLocked 的秒连路径先试，不受这里顺序影响。
+		sort.SliceStable(v4Fallback, func(i, j int) bool {
+			return candidatePriority(v4Fallback[i], manual, lastGood) <
+				candidatePriority(v4Fallback[j], manual, lastGood)
+		})
+		if len(v4Fallback) > 16 {
+			v4Fallback = v4Fallback[:16]
+		}
+		pos := 32
+		if len(out) < pos {
+			pos = len(out)
+		}
+		merged := append([]string{}, out[:pos]...)
+		merged = append(merged, v4Fallback...)
+		out = append(merged, out[pos:]...)
 	}
 	return out
 }

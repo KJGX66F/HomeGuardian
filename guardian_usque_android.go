@@ -34,7 +34,6 @@ import (
 	"math/big"
 	"net"
 	"os"
-	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -117,26 +116,24 @@ func usqueDiag(format string, args ...any) {
 	guardian.mu.Unlock()
 }
 
-// usqueCandidates 端点候选顺序：上次成功/手动优先，其后投稿中继与
-// IPv4 优选，IPv6 最后（v42 真机 IPv6·H3 数据面挂起）。官方段已过滤。
+// usqueCandidates 端点候选顺序：上次成功/手动优先，其余按模式排
+// （orderEndpointsForPref：自动/IPv4 模式 IPv4 在前、IPv6 最后，
+// v42 真机 IPv6·H3 数据面挂起；IPv6 模式 IPv6 优先但 IPv4 兜底
+// 保证进 12 次尝试内，v61.5）。官方段已过滤。
 func usqueCandidates(eps []masqueEndpoint) []masqueEndpoint {
 	lg := loadLastGood()
 	guardian.mu.Lock()
 	manual := guardian.manualEndpoint
 	guardian.mu.Unlock()
-	var first, v4, v6 []masqueEndpoint
+	var first, rest []masqueEndpoint
 	for _, ep := range eps {
-		name := ep.Label + "·H3 " + ep.addr()
 		if endpointAddr(manual) == ep.addr() || endpointAddr(lg.Name) == ep.addr() {
-			_ = name
 			first = append(first, ep)
-		} else if strings.Contains(ep.Host, ":") {
-			v6 = append(v6, ep)
 		} else {
-			v4 = append(v4, ep)
+			rest = append(rest, ep)
 		}
 	}
-	return append(append(first, v4...), v6...)
+	return append(first, orderEndpointsForPref(rest, loadEndpointSetting().ipPref())...)
 }
 
 type usqueAttempt struct {

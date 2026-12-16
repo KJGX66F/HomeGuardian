@@ -80,7 +80,7 @@ func TestV41LastGoodOfficialCleared(t *testing.T) {
 }
 
 func TestV41Version(t *testing.T) {
-	if guardianVersion != "v61.3" || guardianVersionLabel != "v61.3" {
+	if guardianVersion != "v61.7" || guardianVersionLabel != "v61.7" {
 		t.Fatalf("版本未升 v44: %s %s", guardianVersion, guardianVersionLabel)
 	}
 }

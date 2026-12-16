@@ -55,34 +55,124 @@ func builtinIPv4Snapshot() []masqueEndpoint {
 	}
 }
 
+func countIPv4Endpoints(list []masqueEndpoint) int {
+	n := 0
+	for _, ep := range list {
+		if endpointHostFamily(ep.Host) == "v4" {
+			n++
+		}
+	}
+	return n
+}
+
+// cachedEndpointsForSetting 上次缓存端点（不限年龄，拉取失败兜底）。
+func cachedEndpointsForSetting(setting endpointSetting) []masqueEndpoint {
+	b, err := os.ReadFile(endpointCacheFile())
+	if err != nil {
+		return nil
+	}
+	var cache endpointCache
+	if json.Unmarshal(b, &cache) != nil || cache.Account != setting.AccountType {
+		return nil
+	}
+	return cache.Endpoints
+}
+
+// ensureIPv4Fallback v61.5：池中 IPv4 少于 target 时从 sources 依次
+// 补齐（去重、官方段 162.159.192.0/20 一律剔除）。观众反馈订阅
+// 拉取失败后缓存全是 IPv6、无 IPv6 连通的网络 H2/H3 全 unreachable：
+// 自动+普通账户已有快照兜底，但 ZT 账户旧逻辑直接返回、IPv6 模式
+// 只留 IPv6，两条路都可能一池子全 IPv6。现在任何模式/账户池中
+// 都保证有 IPv4 兜底条目，连接计划再决定试的顺序（见
+// planWarpRaceCandidates / orderEndpointsForPref）。
+func ensureIPv4Fallback(out []masqueEndpoint, target int, sources ...[]masqueEndpoint) ([]masqueEndpoint, bool) {
+	if countIPv4Endpoints(out) >= target {
+		return out, false
+	}
+	seen := map[string]bool{}
+	for _, ep := range out {
+		seen[ep.addr()] = true
+	}
+	added := false
+	for _, list := range sources {
+		for _, ep := range filterEndpointsByPref(list, "v4") {
+			if countIPv4Endpoints(out) >= target {
+				return out, added
+			}
+			if seen[ep.addr()] {
+				continue
+			}
+			seen[ep.addr()] = true
+			out = append(out, ep)
+			added = true
+		}
+	}
+	return out, added
+}
+
+// orderEndpointsForPref 安卓候选顺序：自动/IPv4 模式 IPv4 在前、
+// IPv6 在后（v42 真机 IPv6·H3 数据面挂起）；IPv6 模式 IPv6 优先，
+// 但 IPv4 兜底插入第 4 条 IPv6 之后，保证安卓 12 次握手尝试
+// （6 条端点 × H3/H2）内一定轮到 IPv4，无 IPv6 连通时不全灭。
+func orderEndpointsForPref(eps []masqueEndpoint, pref string) []masqueEndpoint {
+	var v4, v6 []masqueEndpoint
+	for _, ep := range eps {
+		if endpointHostFamily(ep.Host) == "v6" {
+			v6 = append(v6, ep)
+		} else {
+			v4 = append(v4, ep)
+		}
+	}
+	if normalizeIPPref(pref) != "v6" {
+		return append(v4, v6...)
+	}
+	if len(v6) <= 4 {
+		return append(v6, v4...)
+	}
+	out := append([]masqueEndpoint{}, v6[:4]...)
+	out = append(out, v4...)
+	return append(out, v6[4:]...)
+}
+
 // supplementEndpointsForPref 模式过滤 + IPv4 补齐：IPv4 少于 4 条
 // 时依次用上次缓存、内置快照补，返回补齐说明（面板显示来源）。
 func supplementEndpointsForPref(eps []masqueEndpoint, setting endpointSetting) ([]masqueEndpoint, string) {
 	pref := setting.ipPref()
 	out := filterEndpointsByPref(eps, pref)
 	if setting.AccountType == "zt" {
+		// v61.5：ZT 不合并普通 WARP 多段快照（不是同一服务），
+		// 但 IPv4 兜底不能缺：缓存偏科全 IPv6 时用 ZT 内置快照补。
+		out, added := ensureIPv4Fallback(out, 4,
+			cachedEndpointsForSetting(setting), builtinEndpoints("zt"))
+		if added {
+			return out, "内置快照补齐（ZT IPv4兜底）"
+		}
 		return out, ""
 	}
 	// v59：多段/多前缀快照常驻合并，首次连接不只押一段
 	// （观众 188.114 一段全灭即第一步连不上）。
 	merged := mergeDiverseSnapshot(out, setting)
-	if len(merged) > len(out) {
-		out = merged
-		if pref == "v6" {
-			return out, "多前缀快照兜底"
+	mergedAdded := len(merged) > len(out)
+	out = merged
+	if pref == "v6" {
+		// v61.5：IPv6 模式也保留 IPv4 兜底条目（优先试 IPv6，
+		// 无 IPv6 连通全 unreachable 时连接计划自动轮到 IPv4）。
+		var note string
+		if mergedAdded {
+			note = "多前缀快照兜底"
 		}
-	} else if pref == "v6" {
-		return out, ""
-	}
-	countV4 := func(list []masqueEndpoint) int {
-		n := 0
-		for _, ep := range list {
-			if endpointHostFamily(ep.Host) == "v4" {
-				n++
+		var added bool
+		out, added = ensureIPv4Fallback(out, 4,
+			builtinIPv4Snapshot(), builtinEndpoints(setting.AccountType))
+		if added {
+			if note != "" {
+				note += "+"
 			}
+			note += "IPv4兜底（无IPv6连通时自动试）"
 		}
-		return n
+		return out, note
 	}
+	countV4 := countIPv4Endpoints
 	if countV4(out) >= 4 {
 		return out, "多段快照兜底（单段被拦自动跨段）"
 	}

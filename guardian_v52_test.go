@@ -8,7 +8,7 @@ import (
 
 // v52 断开秒响应保留；BBR 已于 v56 回退（实测拖速），不再断言。
 func TestV52FastStopKept(t *testing.T) {
-	if guardianVersion != "v61.3" {
+	if guardianVersion != "v61.7" {
 		t.Fatal(guardianVersion)
 	}
 	o, _ := os.ReadFile("guardian_op.go")

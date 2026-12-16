@@ -362,7 +362,8 @@ type frontProxy struct {
 	Kind  string // masque / alt（本地代理、机场订阅）
 }
 
-var reProxyName = regexp.MustCompile(`(?m)^(\s*-\s*name:\s*).*$`)
+var reProxyName = regexp.MustCompile(`(?m)^(\s*(?:-\s*)?name:\s*).*$`)
+var reProxyNameFlow = regexp.MustCompile(`name:\s*("[^"]*"|'[^']*'|[^,}\]]+)`)
 var reProxyType = regexp.MustCompile(`(?m)(?:^|\s)type:\s*([a-z0-9-]+)`)
 
 // parseFrontProxies 从 Clash YAML 文本提取 proxies 条目。
@@ -418,7 +419,16 @@ func parseFrontProxies(text string, limit int) []frontProxy {
 		name := fmt.Sprintf("前置-%02d", len(out)+1)
 		// 归一化缩进：首行 "  - "，其余行统一加两空格基准
 		norm := normalizeProxyBlock(e)
-		norm = reProxyName.ReplaceAllString(norm, "${1}\""+name+"\"")
+		if reProxyName.MatchString(norm) {
+			norm = reProxyName.ReplaceAllString(norm, "${1}\""+name+"\"")
+		} else if reProxyNameFlow.MatchString(norm) {
+			// v61.5 flow 风格 {name: x, type: ss}: 旧改名只认行首
+			// "- name:"，改名失败时组里引用"前置-01"而 proxies 里
+			// 根本没有这个名字，Mihomo 报 proxy group not found。
+			norm = reProxyNameFlow.ReplaceAllString(norm, "name: \""+name+"\"")
+		} else {
+			continue // 无 name 字段无法安全改名，跳过而非生成坏引用
+		}
 		out = append(out, frontProxy{Name: name, Block: norm, Kind: "alt"})
 		if limit > 0 && len(out) >= limit {
 			break
@@ -551,6 +561,40 @@ func buildHomeEntriesPref(cc string, limit int, preferredIP string) []homeEntry 
 // ①WARP连接（纯 MASQUE，可单独用）/ ②家宽守护（dialer-proxy 经前置自动链式）。
 // cp.cloudflare.com 固定走前置测试组，供逐条真拨号诊断。
 func buildGuardianYAML(masque []frontProxy, alt []frontProxy, home []homeEntry, secret string) string {
+	// v61.5: 组引用必须与 proxies 定义一一对应。重名（缓存重复端点）
+	// 或 Block 里没有该 name（改名失败）都会让 Mihomo 报
+	// proxy group '前置测试' references '前置-01' not found，整份
+	// 配置加载失败。生成前去重并剔除名实不符条目。
+	seen := map[string]bool{}
+	valid := func(name, block string) bool {
+		if name == "" || seen[name] {
+			return false
+		}
+		if !strings.Contains(block, "name: \""+name+"\"") && !strings.Contains(block, "name: '"+name+"'") {
+			return false
+		}
+		seen[name] = true
+		return true
+	}
+	var m2, a2 []frontProxy
+	for _, f := range masque {
+		if valid(f.Name, f.Block) {
+			m2 = append(m2, f)
+		}
+	}
+	for _, f := range alt {
+		if valid(f.Name, f.Block) {
+			a2 = append(a2, f)
+		}
+	}
+	masque, alt = m2, a2
+	var h2 []homeEntry
+	for _, h := range home {
+		if valid(h.Name, h.Block) {
+			h2 = append(h2, h)
+		}
+	}
+	home = h2
 	front := append(append([]frontProxy{}, masque...), alt...)
 	var b strings.Builder
 	fmt.Fprintf(&b, "mixed-port: %d\nallow-lan: false\nmode: rule\nipv6: true\nlog-level: warning\nfind-process-mode: off\nsniffer:\n  enable: false\n", mixedPort()) // v55 减负
@@ -1752,9 +1796,23 @@ func warpStart() error {
 	}
 	// v44 安卓连接层换 usque 引擎进进程，TUN fd 直交，不再起 Mihomo
 	// 外部进程/混合端口探活。电脑版保持 Mihomo 路线不动。
+	if loadPsiphonSetting().Force {
+		if err := startPsiphonFallback(); err != nil {
+			guardian.mu.Lock()
+			guardian.warpError = err.Error()
+			guardian.mu.Unlock()
+			return err
+		}
+		return nil
+	}
 	if isAndroid() {
 		setWarpProgress(5, "正在准备 usque 引擎与端点池…")
 		if err := androidWarpStart(); err != nil {
+			if psiphonShouldTrigger(false, false, true) {
+				if perr := startPsiphonFallback(); perr == nil {
+					return nil
+				}
+			}
 			guardian.mu.Lock()
 			guardian.warpError = err.Error()
 			guardian.mu.Unlock()
@@ -1784,6 +1842,15 @@ func warpStart() error {
 			}
 			guardian.mu.Unlock()
 			return err
+		}
+		if psiphonShouldTrigger(false, false, true) {
+			if perr := startPsiphonFallback(); perr == nil {
+				return nil
+			} else {
+				guardian.mu.Lock()
+				guardian.warpError = "WARP 端点全部连不上；" + perr.Error()
+				guardian.mu.Unlock()
+			}
 		}
 		return fmt.Errorf("WARP 端点全部连不上")
 	}
@@ -2106,7 +2173,12 @@ func guardianShutdownAll() {
 	guardian.mu.Lock()
 	guardian.exiting = true
 	guardian.mu.Unlock()
-	forceStopAll()    // v33：取消等待+拆VPN+杀内核，不被连接流程堵
+	forceStopAll() // v33：取消等待+拆VPN+杀内核，不被连接流程堵
+	// v61.6：退出必须同步等接管拆除完成。forceStopAll 只等 300ms
+	// 就后台继续拆，/api/exit 随后 300ms 结束进程，注册表恢复
+	// (多次 reg/rundll 调用)常没跑完进程就没了，系统代理残留
+	// 指向已死的 127.0.0.1 端口，其他 VPN/浏览器全连不上。
+	releaseTakeover()
 	clearLogsOnExit() // v29 零日志：退出清理日志文件与内存
 }
 
@@ -2590,6 +2662,9 @@ func guardianStatus() map[string]interface{} {
 		"homeOn": guardian.homeOn, "homeStarting": guardian.homeStarting,
 		"homePhase": guardian.homePhase, "homePct": guardian.homePct,
 		"canHome":      guardian.warpOn || hasAltFrontConfig(),
+		"psiphonForce": loadPsiphonSetting().Force,
+		"psiphonOn":    func() bool { on, _ := psiphonStatus(); return on }(),
+		"psiphonNote":  func() string { _, n := psiphonStatus(); return n }(),
 		"endpointInfo": getEndpointInfo(),
 		// 内置订阅链接不下发面板（用户要求内置不显示），只给账号类型与自定义项
 		"endpointSetting": map[string]interface{}{
@@ -2647,6 +2722,18 @@ func guardianRoutes(mux *http.ServeMux) {
 		// 旧版直接 prepare 新 context 会让旧 H2 竞速复活占锁。
 		submitConnectOp(kind, fn, setErr)
 	}
+	mux.HandleFunc("/api/guardian/psiphon/force", func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != "POST" {
+			http.Error(w, "POST only", 405)
+			return
+		}
+		on := r.URL.Query().Get("on") == "1"
+		savePsiphonSetting(psiphonSetting{Force: on})
+		if !on {
+			stopPsiphonFallback()
+		}
+		writeJSON(w, map[string]interface{}{"ok": true, "psiphonForce": on})
+	})
 	mux.HandleFunc("/api/guardian/warp/start", func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != "POST" {
 			http.Error(w, "POST only", 405)
@@ -2737,7 +2824,7 @@ func guardianRoutes(mux *http.ServeMux) {
 		// 列表永远旧的）。已连接不中断，只更新列表与当前标记。
 		clearEndpointRankForPref(setting.IPPref)
 		refreshEndpointsAsync()
-		note := map[string]string{"auto": "自动模式：IPv4+IPv6 一起测速选最快", "v4": "只用 IPv4 端点", "v6": "只用 IPv6 端点"}[setting.IPPref]
+		note := map[string]string{"auto": "自动模式：IPv4+IPv6 一起测速选最快", "v4": "只用 IPv4 端点", "v6": "优先 IPv6 端点（无 IPv6 连通时 IPv4 兜底）"}[setting.IPPref]
 		writeJSON(w, map[string]interface{}{"ok": true, "pref": setting.IPPref, "note": note + "，正在按新模式刷新端点列表"})
 	})
 	// 手动点选端点（v22）：已连接立刻切换验证；未连接设为下次优先
