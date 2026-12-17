@@ -8,7 +8,7 @@ import (
 
 // v44 安卓 usque 引擎：连接层换进进程核心，电脑版不动，住宅二期标注。
 func TestV44UsqueAndroidWiring(t *testing.T) {
-	if guardianVersion != "v61.7" || guardianVersionLabel != "v61.7" {
+	if guardianVersion != "v61.8" || guardianVersionLabel != "v61.8" {
 		t.Fatalf("版本未升 v46: %s %s", guardianVersion, guardianVersionLabel)
 	}
 	eng, err := os.ReadFile("guardian_usque_android.go")
@@ -61,8 +61,8 @@ func TestV44UsqueAndroidWiring(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(string(manifest), `android:versionCode="617"`) ||
-		!strings.Contains(string(manifest), `android:versionName="0.61.7-prototype"`) {
+	if !strings.Contains(string(manifest), `android:versionCode="618"`) ||
+		!strings.Contains(string(manifest), `android:versionName="0.61.8-prototype"`) {
 		t.Fatal("AndroidManifest 版本未升 53/0.47.0")
 	}
 	if _, err := os.Stat("THIRD_PARTY_NOTICES.md"); err != nil {

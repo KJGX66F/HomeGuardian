@@ -7,7 +7,7 @@ import (
 )
 
 func TestV56BaselineRollback(t *testing.T) {
-	if guardianVersion != "v61.7" || guardianVersionLabel != "v61.7" {
+	if guardianVersion != "v61.8" || guardianVersionLabel != "v61.8" {
 		t.Fatalf("version=%s/%s", guardianVersion, guardianVersionLabel)
 	}
 	masque := []frontProxy{
@@ -49,7 +49,7 @@ func TestV56BaselineRollback(t *testing.T) {
 	}
 	// 安卓版本号同步 57（未重打）
 	m, _ := os.ReadFile("android-app/AndroidManifest.xml")
-	if !strings.Contains(string(m), `versionCode="617"`) || !strings.Contains(string(m), "0.61.7") {
+	if !strings.Contains(string(m), `versionCode="618"`) || !strings.Contains(string(m), "0.61.8") {
 		t.Fatal("android version not synced to 57")
 	}
 }

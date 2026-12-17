@@ -75,7 +75,7 @@ func TestV40NoDirectForeignDNS(t *testing.T) {
 
 // 探活 IP 规则走出口组且排在 MATCH 前；版本同步 v40。
 func TestV40ProbeIPRulesAndVersion(t *testing.T) {
-	if guardianVersion != "v61.7" || guardianVersionLabel != "v61.7" {
+	if guardianVersion != "v61.8" || guardianVersionLabel != "v61.8" {
 		t.Fatalf("版本未升 v44: %s %s", guardianVersion, guardianVersionLabel)
 	}
 	r := buildRouteRules(routeDirect)

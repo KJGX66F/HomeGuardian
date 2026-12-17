@@ -10,7 +10,7 @@ import (
 
 // v45 真流量修复 + 端点列表 + 日志 + 住宅卡点说明。
 func TestV45RealTrafficAndList(t *testing.T) {
-	if guardianVersion != "v61.7" {
+	if guardianVersion != "v61.8" {
 		t.Fatalf("版本未升 v46: %s", guardianVersion)
 	}
 	// UDP443 丢弃、UDP53 保留、TCP443 保留
@@ -90,7 +90,7 @@ func TestV45RealTrafficAndList(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(string(manifest), `android:versionCode="617"`) {
+	if !strings.Contains(string(manifest), `android:versionCode="618"`) {
 		t.Fatal("Manifest 版本未升 53")
 	}
 }

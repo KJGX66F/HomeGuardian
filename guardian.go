@@ -2716,6 +2716,7 @@ func guardianRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("/api/guardian/status", func(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, guardianStatus())
 	})
+	registerDisclaimerRoute(mux) // v61.8 免责声明同意闸门
 	startAsync := func(kind string, fn func() error, setErr func(string)) {
 		// v37：旧连接流程没完全退出前不换全局 context。断开后立刻
 		// 重连先排队，旧竞速保持已取消并退出，随后自动启动新一轮；
@@ -2739,6 +2740,9 @@ func guardianRoutes(mux *http.ServeMux) {
 			http.Error(w, "POST only", 405)
 			return
 		}
+		if !requireDisclaimer(w) {
+			return
+		}
 		startAsync("warp", warpStart, func(e string) {
 			guardian.mu.Lock()
 			if guardian.warpError == "" {
@@ -2759,6 +2763,9 @@ func guardianRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("/api/guardian/home/start", func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != "POST" {
 			http.Error(w, "POST only", 405)
+			return
+		}
+		if !requireDisclaimer(w) {
 			return
 		}
 		cc := strings.ToUpper(r.URL.Query().Get("cc"))
@@ -2972,6 +2979,9 @@ func guardianRoutes(mux *http.ServeMux) {
 			http.Error(w, "POST only", 405)
 			return
 		}
+		if !requireDisclaimer(w) {
+			return
+		}
 		cc := strings.ToUpper(r.URL.Query().Get("cc"))
 		if cc == "" {
 			cc = "JP"
@@ -3044,6 +3054,9 @@ func guardianRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("/api/guardian/accounts/register", func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != "POST" {
 			http.Error(w, "POST only", 405)
+			return
+		}
+		if !requireDisclaimer(w) {
 			return
 		}
 		var j struct {

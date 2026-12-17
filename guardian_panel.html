@@ -344,6 +344,12 @@ input[type=number]{width:200px}
 提醒：免费家宽节点不要登银行、支付和重要账号；投稿中继端点是第三方，只作备用。出口 IP 以实测为准。</p>
 </main>
 </div>
+<div class="modal-mask" id="disclaimerMask" style="display:flex;z-index:40"><div class="modal" role="dialog" aria-modal="true" aria-labelledby="disclaimerTitle">
+<h2 id="disclaimerTitle">免责声明</h2>
+<p class="desc disclaimer-text" style="margin:0;font-size:15px;line-height:1.7">仅供交流学习与技术研究使用，请遵守所在国家和地区法律法规。下载后请在 24 小时内删除，不得用于任何违法用途。使用者自行承担一切后果，作者不承担任何责任。</p>
+<button class="opt" id="btnDisclaimerAgree"><b>✅ 同意并使用</b><span>同意以上声明后进入软件</span></button>
+<button class="later" id="btnDisclaimerDisagree">不同意，退出软件</button>
+</div></div>
 <div class="modal-mask" id="welcomeMask"><div class="modal" role="dialog" aria-modal="true">
 <h2>👋 第一次打开住宅守护</h2>
 <p class="desc" style="margin:0">连接① WARP 需要一个 WARP 账户。注册免费、不用邮箱、不用绑卡，注册完自动保存到本机，以后打开直接用。</p>
@@ -385,7 +391,7 @@ function setState(id,subId,dotCls,text,sub){
   document.getElementById(subId).textContent=sub;
 }
 
-var acctCount=-1, welcomeDismissed=false;
+var acctCount=-1, welcomeDismissed=false, disclaimerAgreed=false;
 function escHtml(s){return String(s||'').replace(/[&<>"']/g,function(c){return {'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c];});}
 function renderAccounts(list){
   var box=document.getElementById('acctList');
@@ -489,7 +495,7 @@ function poll(){
     acctCount=(d.warpAccounts||[]).length;
     renderAccounts(d.warpAccounts||[]);
     // 首次打开：无账户弹欢迎提示三选一，不再悄悄自动注册
-    if(d.firstRun && !welcomeDismissed) showWelcome();
+    if(disclaimerAgreed && d.firstRun && !welcomeDismissed) showWelcome();
     if(!d.firstRun) hideWelcome();
     document.getElementById('gEndpointInfo').textContent=d.endpointInfo||'';
     document.getElementById('gEndpointInfo2').textContent=d.endpointInfo||'';
@@ -654,6 +660,24 @@ function exitProgram(){
   setTimeout(done,1000);
 }
 document.getElementById('btnExitTop').onclick=exitProgram;
+
+// ---- v61.8 免责声明：每次打开先弹窗，同意才能使用，不同意退出 ----
+document.getElementById('btnDisclaimerAgree').onclick=function(){
+  disclaimerAgreed=true;
+  document.getElementById('disclaimerMask').style.display='none';
+  fetch('/api/guardian/disclaimer',{method:'POST'}).then(function(){poll();}).catch(function(){});
+};
+document.getElementById('btnDisclaimerDisagree').onclick=function(){
+  var isAndroid=navigator.userAgent.indexOf('HomeIPHunter-Android')>=0;
+  var done=function(){document.body.innerHTML='<p style="padding:40px;font-size:20px;text-align:center">未同意免责声明，住宅守护已退出。</p>';};
+  if(isAndroid && window.AndroidBridge && AndroidBridge.exitApp){
+    try{fetch('/api/guardian/exit',{method:'POST'});}catch(e){}
+    done(); AndroidBridge.exitApp(); return;
+  }
+  fetch('/api/guardian/exit',{method:'POST'}).then(done).catch(done);
+  setTimeout(done,1000);
+};
+
 
 var curMode='sysproxy';
 document.querySelectorAll('.sw[data-mode]').forEach(function(c){
