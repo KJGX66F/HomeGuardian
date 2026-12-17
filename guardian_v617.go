@@ -139,3 +139,18 @@ func psiphonStatus() (bool, string) {
 	defer psiphonMu.Unlock()
 	return psiphonOn, psiphonNote
 }
+
+// warpErrorWithPsiphonNote v61.8.2.2（#8）：真实 MASQUE 失败原因永远
+// 排第一，Psiphon 未启动只作附注，绝不盖住握手失败等真因。
+func warpErrorWithPsiphonNote(realErr, psiphonErr error) string {
+	if realErr == nil {
+		if psiphonErr == nil {
+			return ""
+		}
+		return psiphonErr.Error()
+	}
+	if psiphonErr == nil {
+		return realErr.Error()
+	}
+	return realErr.Error() + "；附注：Psiphon 应急未启动（" + psiphonErr.Error() + "）"
+}

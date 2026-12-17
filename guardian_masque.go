@@ -645,6 +645,12 @@ func masqueFronts() []frontProxy {
 		}
 		block += fmt.Sprintf("    sni: %s\n    private-key: %q\n    public-key: %q\n    ip: %s/32\n",
 			sni, acct.PrivateKey, acct.PublicKey, acct.V4)
+		// v61.8.3：同安卓——H2/换 SNI 条目服务端出示的不是钉的 MASQUE
+		// 公钥，不解除钉扎必然 x509 失败；skip-cert-verify 在 Mihomo
+		// masque 出站即解除公钥钉扎。主力默认名 H3 不写、保持钉扎。
+		if h2 || sni != defaultWarpSNI {
+			block += "    skip-cert-verify: true\n"
+		}
 		if acct.V6 != "" {
 			block += fmt.Sprintf("    ipv6: %s/128\n", acct.V6)
 		}

@@ -9,14 +9,14 @@ import (
 	"time"
 )
 
-// v61.8 回归（观众 tianciwu661-eng）：订阅拉取失败后缓存 25 条全
+// v61.8.5 回归（观众 tianciwu661-eng）：订阅拉取失败后缓存 25 条全
 // IPv6、无 IPv6 连通的网络 H2/H3 全 unreachable。核对结论：自动+
 // 普通账户已有 v57/v59 快照兜底，但 ZT 账户旧逻辑在
 // supplementEndpointsForPref 直接返回、IPv6 模式只留 IPv6，两条路
 // 都可能一池子全 IPv6。修复后任何模式/账户池中都保证有 IPv4
 // 兜底且不含官方段，连接计划也保证轮得到。
 func TestV614IPv4FallbackAllModes(t *testing.T) {
-	if guardianVersion != "v61.8" || guardianVersionLabel != "v61.8" {
+	if guardianVersion != "v61.8.5" || guardianVersionLabel != "v61.8.5" {
 		t.Fatalf("version=%s/%s", guardianVersion, guardianVersionLabel)
 	}
 	t.Setenv("FVG_DATA_DIR", t.TempDir())
@@ -119,7 +119,7 @@ func TestV614IPv4FallbackAllModes(t *testing.T) {
 
 	// 安卓版本号同步 61.6
 	m, _ := os.ReadFile("android-app/AndroidManifest.xml")
-	if !strings.Contains(string(m), `versionCode="618"`) || !strings.Contains(string(m), "0.61.8") {
+	if !strings.Contains(string(m), `versionCode="6185"`) || !strings.Contains(string(m), "0.61.8.5") {
 		t.Fatal("android version not synced to 61.6")
 	}
 	// 接线：安卓候选走 orderEndpointsForPref

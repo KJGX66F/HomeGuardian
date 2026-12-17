@@ -51,7 +51,7 @@ func TestV618DisclaimerTextEverywhere(t *testing.T) {
 	}
 }
 
-// v61.8：免责声明弹窗保持原绿色 modal 样式（用户决定不用红色）。
+// v61.8.5：免责声明弹窗保持原绿色 modal 样式（用户决定不用红色）。
 func TestV618DisclaimerOriginalStyle(t *testing.T) {
 	b, err := os.ReadFile("guardian_panel.html")
 	if err != nil {
@@ -64,12 +64,12 @@ func TestV618DisclaimerOriginalStyle(t *testing.T) {
 	if !strings.Contains(s, ".modal{background:#052e16;border:1px solid #22c55e") {
 		t.Fatal("通用 .modal 应保持绿色")
 	}
-	if guardianVersion != "v61.8" || guardianVersionLabel != "v61.8" {
+	if guardianVersion != "v61.8.5" || guardianVersionLabel != "v61.8.5" {
 		t.Fatalf("version=%s/%s", guardianVersion, guardianVersionLabel)
 	}
 	m, _ := os.ReadFile("android-app/AndroidManifest.xml")
-	if !strings.Contains(string(m), `android:versionCode="618"`) ||
-		!strings.Contains(string(m), `android:versionName="0.61.8-prototype"`) {
-		t.Fatal("android 版本未同步 v61.8 / 618")
+	if !strings.Contains(string(m), `android:versionCode="6185"`) ||
+		!strings.Contains(string(m), `android:versionName="0.61.8.5-prototype"`) {
+		t.Fatal("android 版本未同步 v61.8.5 / 6185")
 	}
 }

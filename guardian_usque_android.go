@@ -33,6 +33,7 @@ import (
 	"io"
 	"math/big"
 	"net"
+	"net/http"
 	"os"
 	"sync"
 	"sync/atomic"
@@ -52,7 +53,7 @@ const (
 type usqueEngine struct {
 	cancel  context.CancelFunc
 	cleanup func()
-	ipConn  *connectip.Conn
+	ipConn  warpIPConn // v61.8.4 H3=connectip.Conn，H2=自写 plain CONNECT
 	tun     *os.File
 	done    chan struct{}
 	up      atomic.Int64              // TUN -> 隧道字节
@@ -142,38 +143,27 @@ type usqueAttempt struct {
 	name     string
 	sni      string // v61.3 SNI 轮换
 	fragment bool   // v61.3 H2 分片握手
+	timeout  time.Duration
 }
 
-// usqueAttempts 每条端点 H3 紧跟自己的 H2 真交错（v59 修截断丢 H2）：
-// UDP 被丢时 H2 第二次尝试就有机会。最多 12 次握手，单次 8 秒。
+// usqueAttempts v61.8.4 尝试计划（planWarpAttempts）：先多台
+// 主机 H3，再 H2 plain，再换名/分片；单条超时 H3 4 秒/H2 5 秒，
+// 不再 6 台主机烧完 90 秒预算。
 func usqueAttempts(eps []masqueEndpoint) []usqueAttempt {
-	// v59 真交错：每条端点 H3 紧跟自己的 H2，截断保留 H2 兜底
 	var out []usqueAttempt
-	for _, sp := range interleaveAttemptSpecs(eps) {
+	for _, sp := range planWarpAttempts(eps, availableSNIs()) {
 		proto := "H3"
-		if sp.h2 {
+		if sp.H2 {
 			proto = "H2"
 		}
-		out = append(out, usqueAttempt{ep: sp.ep, h2: sp.h2, name: sp.ep.Label + "·" + proto + " " + sp.ep.addr(), sni: defaultWarpSNI})
-	}
-	// v61.3 兜底竞速（默认名全灭才轮到，不挡首连）：
-	// 前 3 条端点换 SNI 名字 H2/H3，再加 H2 分片握手。
-	top := eps
-	if len(top) > 3 {
-		top = top[:3]
-	}
-	alts := availableSNIs()
-	if len(alts) > 2 {
-		alts = alts[:2]
-	}
-	for _, sni := range alts {
-		for _, ep := range top {
-			out = append(out, usqueAttempt{ep: ep, h2: true, name: ep.Label + "·H2 " + ep.addr() + " SNI=" + sni, sni: sni})
-			out = append(out, usqueAttempt{ep: ep, h2: false, name: ep.Label + "·H3 " + ep.addr() + " SNI=" + sni, sni: sni})
+		name := sp.EP.Label + "·" + proto + " " + sp.EP.addr()
+		if sp.SNI != defaultWarpSNI {
+			name += " SNI=" + sp.SNI
 		}
-	}
-	for _, ep := range top {
-		out = append(out, usqueAttempt{ep: ep, h2: true, name: ep.Label + "·H2 " + ep.addr() + " 分片握手", sni: defaultWarpSNI, fragment: true})
+		if sp.Fragment {
+			name += " 分片握手"
+		}
+		out = append(out, usqueAttempt{ep: sp.EP, h2: sp.H2, name: name, sni: sp.SNI, fragment: sp.Fragment, timeout: sp.Timeout})
 	}
 	return out
 }
@@ -283,6 +273,17 @@ func androidWarpStart() error {
 				attemptTLS = c
 			}
 		}
+		// v61.8.3（2026-12-17 真机 BUG 报告）：公钥钉扎只对默认名 H3 成立。
+		// 换 SNI 时服务端出示该站点的证书、H2(TCP) 时出示边缘证书，公钥都
+		// 不是账户里钉的 MASQUE 公钥，钉扎校验必然失败（报告里 H2/换名/
+		// 分片全是 x509 public key mismatch，SNI 轮换等于白做）。兜底尝试
+		// （H2/换名/分片）解除钉扎才有机会；主力默认名 H3 保持钉扎不变。
+		if at.h2 || (at.sni != "" && at.sni != defaultWarpSNI) {
+			c := attemptTLS.Clone()
+			c.VerifyPeerCertificate = nil
+			c.InsecureSkipVerify = true
+			attemptTLS = c
+		}
 		var fragClose func()
 		if at.fragment && at.h2 {
 			if proxyAddr, closeFn, e := startFragmentProxy(at.ep); e == nil {
@@ -290,11 +291,33 @@ func androidWarpStart() error {
 				fragClose = closeFn
 			}
 		}
-		ctx, cancel := context.WithTimeout(opCtx, 8*time.Second)
+		timeout := at.timeout
+		if timeout <= 0 {
+			timeout = 8 * time.Second
+		}
+		ctx, cancel := context.WithTimeout(opCtx, timeout)
 		start := time.Now()
-		cleanup, ipConn, rsp, err := api.ConnectTunnel(ctx, attemptTLS,
-			usqueQUICConfig(), // v49 BBR + 大窗口
-			usqueConnectURI, endpoint, at.h2)
+		var cleanup func()
+		var ipConn warpIPConn
+		var statusCode int
+		var err error
+		if at.h2 {
+			// v61.8.4：usque 库 H2 标准库 CONNECT 带 :scheme/:path
+			// 被服务端回 400，改自写 plain CONNECT 帧。
+			cleanup, ipConn, statusCode, err = dialWarpH2Plain(ctx, attemptTLS, endpoint)
+		} else {
+			var rsp *http.Response
+			var cip *connectip.Conn
+			cleanup, cip, rsp, err = api.ConnectTunnel(ctx, attemptTLS,
+				usqueQUICConfig(), // v49 BBR + 大窗口
+				usqueConnectURI, endpoint, false)
+			if cip != nil {
+				ipConn = cip
+			}
+			if rsp != nil {
+				statusCode = rsp.StatusCode
+			}
+		}
 		cancel()
 		if err != nil {
 			if fragClose != nil {
@@ -306,10 +329,10 @@ func androidWarpStart() error {
 			usqueDiag("握手失败 端点=%s 协议=%s 耗时=%dms 错误=%v", at.name, proto, time.Since(start).Milliseconds(), err)
 			continue
 		}
-		if rsp == nil || rsp.StatusCode != 200 {
+		if statusCode != 200 {
 			status := "无响应"
-			if rsp != nil {
-				status = rsp.Status
+			if statusCode != 0 {
+				status = fmt.Sprintf("%d", statusCode)
 			}
 			lastErr = fmt.Errorf("隧道握手被拒：%s", status)
 			results[at.name] = delayRes{name: at.name, err: lastErr}
@@ -503,17 +526,33 @@ func startFragmentProxy(ep masqueEndpoint) (net.Addr, func(), error) {
 			}
 			go func(c net.Conn) {
 				defer c.Close()
-				up, err := net.DialTimeout("tcp", ep.addr(), 8*time.Second)
+				// v61.8.5：拨号/首读期限必须小于尝试超时（6 秒），
+				// 旧版拨号 8 秒+首读无期限，分片尝试只剩 context
+				// deadline exceeded，看不出死在哪一步。
+				up, err := net.DialTimeout("tcp", ep.addr(), 4*time.Second)
 				if err != nil {
 					return
 				}
 				defer up.Close()
 				go func() { io.Copy(c, up) }()
-				buf := make([]byte, 4096)
-				n, err := c.Read(buf)
-				if err != nil {
+				// 首包按 TLS 记录长度读全（ClientHello 可能被拆成
+				// 多次 Read，只切第一块会把剩余整段直发，等于没分片）
+				c.SetReadDeadline(time.Now().Add(3 * time.Second))
+				head5 := make([]byte, 5)
+				if _, err := io.ReadFull(c, head5); err != nil {
 					return
 				}
+				recLen := int(head5[3])<<8 | int(head5[4])
+				if recLen <= 0 || recLen > 16384 {
+					return
+				}
+				rest := make([]byte, recLen)
+				if _, err := io.ReadFull(c, rest); err != nil {
+					return
+				}
+				c.SetReadDeadline(time.Time{})
+				buf := append(head5, rest...)
+				n := len(buf)
 				// 首包切碎：前 64 字节逐段 8 字节 + 小间隔，其余整发
 				head := buf[:n]
 				cut := 64

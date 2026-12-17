@@ -774,9 +774,26 @@ func handshakeEndpoint(tlsConfig *tls.Config, ep masqueEndpoint, h2 bool) (int, 
 	ctx, cancel := context.WithTimeout(context.Background(), 6*time.Second)
 	defer cancel()
 	start := time.Now()
+	if h2 {
+		// v61.8.4：全测 H2 同连接路径，plain CONNECT + 解除钉扎
+		// （标准库 CONNECT 形态会被服务端回 400，全测会误报全灭）。
+		c := tlsConfig.Clone()
+		c.VerifyPeerCertificate = nil
+		c.InsecureSkipVerify = true
+		cleanup, ipConn, statusCode, err := dialWarpH2Plain(ctx, c, endpoint)
+		if err != nil {
+			return 0, err
+		}
+		defer cleanup()
+		defer ipConn.Close()
+		if statusCode != 200 {
+			return 0, fmt.Errorf("隧道握手被拒：%d", statusCode)
+		}
+		return int(time.Since(start).Milliseconds()), nil
+	}
 	cleanup, ipConn, rsp, err := api.ConnectTunnel(ctx, tlsConfig,
 		usqueQUICConfig(),
-		usqueConnectURI, endpoint, h2)
+		usqueConnectURI, endpoint, false)
 	if err != nil {
 		return 0, err
 	}

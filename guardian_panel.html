@@ -505,6 +505,8 @@ function poll(){
     var ul=document.getElementById('wResults'); ul.innerHTML='';
     (d.warpResults||[]).forEach(function(r){var li=document.createElement('li');li.textContent=r;ul.appendChild(li);});
     document.getElementById('wError').textContent=d.warpError||'';
+    var swP=document.getElementById('swPsiphonForce'); if(swP)swP.classList.toggle('on',!!d.psiphonForce);
+    var pl=document.getElementById('psiphonLine'); if(pl)pl.textContent=d.psiphonNote?('Psiphon 应急：'+d.psiphonNote):'';
     document.querySelectorAll('#ipChips .chip').forEach(function(c){c.classList.toggle('on',c.dataset.pref===(d.ipPref||'auto'));});
     renderEpRank(d.endpointRank||[]);
 
@@ -661,7 +663,7 @@ function exitProgram(){
 }
 document.getElementById('btnExitTop').onclick=exitProgram;
 
-// ---- v61.8 免责声明：每次打开先弹窗，同意才能使用，不同意退出 ----
+// ---- v61.8.2 免责声明：每次打开先弹窗，同意才能使用，不同意退出 ----
 document.getElementById('btnDisclaimerAgree').onclick=function(){
   disclaimerAgreed=true;
   document.getElementById('disclaimerMask').style.display='none';

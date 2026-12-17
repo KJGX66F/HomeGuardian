@@ -8,6 +8,7 @@ require (
 	github.com/bclswl0827/govpn v0.4.3
 	github.com/jchv/go-webview2 v0.0.0-20260205173254-56598839c808
 	github.com/quic-go/quic-go v0.66.0
+	golang.org/x/net v0.65.0
 	golang.org/x/sys v0.51.0
 	gvisor.dev/gvisor v0.0.0-20260616165937-8e4bc62602eb
 )
@@ -25,7 +26,6 @@ require (
 	github.com/yosida95/uritemplate/v3 v3.0.2 // indirect
 	golang.org/x/crypto v0.61.0 // indirect
 	golang.org/x/exp v0.0.0-20261211212107-2c960c75c82f // indirect
-	golang.org/x/net v0.65.0 // indirect
 	golang.org/x/text v0.45.0 // indirect
 	golang.org/x/time v0.16.0 // indirect
 	golang.zx2c4.com/wintun v0.0.0-20230126152724-0fa3db229ce2 // indirect

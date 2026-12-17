@@ -1796,27 +1796,34 @@ func warpStart() error {
 	}
 	// v44 安卓连接层换 usque 引擎进进程，TUN fd 直交，不再起 Mihomo
 	// 外部进程/混合端口探活。电脑版保持 Mihomo 路线不动。
+	// v61.8.2.2（#8）：强制 Psiphon 失败（尤其缺官方核心）不许盖住
+	// 真实失败原因、更不许挡住正常连接——记下 Psiphon 提示后
+	// 回退正常 MASQUE；MASQUE 也失败时真实握手错误排第一，
+	// Psiphon 提示只作附注。开关状态面板必须回显（见 panel）。
+	var psiphonForceErr error
 	if loadPsiphonSetting().Force {
-		if err := startPsiphonFallback(); err != nil {
-			guardian.mu.Lock()
-			guardian.warpError = err.Error()
-			guardian.mu.Unlock()
-			return err
+		if err := startPsiphonFallback(); err == nil {
+			return nil
+		} else {
+			psiphonForceErr = err
 		}
-		return nil
 	}
 	if isAndroid() {
 		setWarpProgress(5, "正在准备 usque 引擎与端点池…")
 		if err := androidWarpStart(); err != nil {
-			if psiphonShouldTrigger(false, false, true) {
-				if perr := startPsiphonFallback(); perr == nil {
+			perr := psiphonForceErr
+			if perr == nil && psiphonShouldTrigger(false, false, true) {
+				if e := startPsiphonFallback(); e == nil {
 					return nil
+				} else {
+					perr = e
 				}
 			}
+			msg := warpErrorWithPsiphonNote(err, perr)
 			guardian.mu.Lock()
-			guardian.warpError = err.Error()
+			guardian.warpError = msg
 			guardian.mu.Unlock()
-			return err
+			return fmt.Errorf("%s", msg)
 		}
 		return nil
 	}
@@ -1843,16 +1850,19 @@ func warpStart() error {
 			guardian.mu.Unlock()
 			return err
 		}
-		if psiphonShouldTrigger(false, false, true) {
-			if perr := startPsiphonFallback(); perr == nil {
+		perr := psiphonForceErr
+		if perr == nil && psiphonShouldTrigger(false, false, true) {
+			if e := startPsiphonFallback(); e == nil {
 				return nil
 			} else {
-				guardian.mu.Lock()
-				guardian.warpError = "WARP 端点全部连不上；" + perr.Error()
-				guardian.mu.Unlock()
+				perr = e
 			}
 		}
-		return fmt.Errorf("WARP 端点全部连不上")
+		msg := warpErrorWithPsiphonNote(fmt.Errorf("WARP 端点全部连不上（端点失败明细看下方列表/BUG报告）"), perr)
+		guardian.mu.Lock()
+		guardian.warpError = msg
+		guardian.mu.Unlock()
+		return fmt.Errorf("%s", msg)
 	}
 	return nil
 }
@@ -2716,7 +2726,7 @@ func guardianRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("/api/guardian/status", func(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, guardianStatus())
 	})
-	registerDisclaimerRoute(mux) // v61.8 免责声明同意闸门
+	registerDisclaimerRoute(mux) // v61.8.2 免责声明同意闸门
 	startAsync := func(kind string, fn func() error, setErr func(string)) {
 		// v37：旧连接流程没完全退出前不换全局 context。断开后立刻
 		// 重连先排队，旧竞速保持已取消并退出，随后自动启动新一轮；

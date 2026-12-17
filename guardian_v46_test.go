@@ -8,7 +8,7 @@ import (
 
 // v46 四修：延迟合并、报告复制导出、国内应用直连、住宅审计标注。
 func TestV46(t *testing.T) {
-	if guardianVersion != "v61.8" {
+	if guardianVersion != "v61.8.5" {
 		t.Fatalf("版本未升 v46: %s", guardianVersion)
 	}
 	// 1 刷新合并旧已测，不冲成未测；新结果优先
