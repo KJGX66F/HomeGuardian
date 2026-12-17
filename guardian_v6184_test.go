@@ -8,7 +8,7 @@ import (
 	"time"
 )
 
-// v61.8.5 回归（2026-12-17 真机 BUG 报告 v61.8.3）：解除钉扎后
+// v61.8.10 回归（2026-12-17 真机 BUG 报告 v61.8.3）：解除钉扎后
 // H2 全灭于 server responded with 400——标准库 CONNECT 带
 // :scheme/:path，WARP 只认 plain CONNECT。安卓 H2 必须自写帧
 // 发 plain 头；尝试计划必须多主机优先且总预算跑得完。
@@ -101,15 +101,15 @@ func TestV6184CapsuleRoundTrip(t *testing.T) {
 	if _, _, _, ok := parseH2Capsule(buf[:2]); ok {
 		t.Fatal("截断 capsule 不应解析成功")
 	}
-	if guardianVersion != "v61.8.5" || guardianVersionLabel != "v61.8.5" {
+	if guardianVersion != "v61.8.10" || guardianVersionLabel != "v61.8.10" {
 		t.Fatalf("version=%s", guardianVersion)
 	}
 	m, err := os.ReadFile("android-app/AndroidManifest.xml")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(string(m), `android:versionCode="6185"`) ||
-		!strings.Contains(string(m), `android:versionName="0.61.8.5-prototype"`) {
-		t.Fatal("android 版本未同步 v61.8.5 / 6185")
+	if !strings.Contains(string(m), `android:versionCode="61810"`) ||
+		!strings.Contains(string(m), `android:versionName="0.61.8.10-prototype"`) {
+		t.Fatal("android 版本未同步 v61.8.10 / 6185")
 	}
 }

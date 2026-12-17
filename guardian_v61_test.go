@@ -27,7 +27,7 @@ func TestV61PartialBugReportHasEndpointDetail(t *testing.T) {
 
 	r := partialBugReport(time.Second)
 	for _, want := range []string{
-		"版本：v61.8.5", "端点池：投稿中继 1条", "当前协议：h3",
+		"版本：v61.8.10", "端点池：投稿中继 1条", "当前协议：h3",
 		"当前端点：IPv6·H3", "最近端点失败明细",
 		"188.114.96.1:443：拨号失败", "已脱敏",
 	} {
@@ -60,7 +60,8 @@ func TestV61FirstRegisterGoesHomeOneClick(t *testing.T) {
 		"if(wasFirst)gotoPage('home')",
 		"点大按钮一键连接（WARP + 住宅）",
 		"connectAllHomeSeen",
-		"住宅没连上，WARP 保持连接可正常使用。去住宅页手动刷新住宅，再手动连接。",
+		"当前为纯 WARP 模式，如需住宅IP，请去住宅页手动刷新住宅IP，再手动连接",
+		`id="homeWarn"`, ".home-warn{",
 	} {
 		if !strings.Contains(html, want) {
 			t.Fatalf("首次注册后应回首页一键连接，面板应含 %q", want)

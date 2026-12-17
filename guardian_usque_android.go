@@ -84,6 +84,14 @@ func stopUsqueEngine() {
 	e := usqueActive
 	usqueActive = nil
 	usqueMu.Unlock()
+	// v61.8.9 引擎还没就绪时断开也要清 vpnWant，否则 Java 轮询
+	// 以为还要 VPN，面板未连接但 VPN 图标/TUN 残留。
+	guardian.mu.Lock()
+	guardian.vpnWant = false
+	guardian.vpnOn = false
+	guardian.vpnVerified = false
+	guardian.vpnPhase = ""
+	guardian.mu.Unlock()
 	if e == nil {
 		return
 	}
@@ -361,6 +369,14 @@ func androidWarpStart() error {
 		if err != nil {
 			ipConn.Close()
 			cleanup()
+			return err
+		}
+		if err := opErr(); err != nil {
+			// v61.8.9 等 fd 期间点了断开：不许复活连接留 VPN 残留
+			tun.Close()
+			ipConn.Close()
+			cleanup()
+			stopUsqueEngine()
 			return err
 		}
 		engCtx, engCancel := context.WithCancel(context.Background())

@@ -142,12 +142,12 @@ func orderHomeCandidates(nodes []Node, prefIP string) []Node {
 	return out
 }
 
-// homeSlowThresholdMbps 住宅小下载测速低于此值视为太慢自动换节点。
-// 天花板 10-20Mbps，1Mbps 以下网页基本打不开。
+// homeSlowThresholdMbps 仅用于面板慢节点提示，不再触发换节点。
 const homeSlowThresholdMbps = 1.0
 
+// v61.8.9 第一条验证可用住宅立即采用，不嫌慢继续试死节点耗到超时。
 func shouldSwitchSlowHome(mbps float64, hasMore bool) bool {
-	return hasMore && mbps > 0 && mbps < homeSlowThresholdMbps
+	return false
 }
 
 // ---------- DNS 本地缓存 ----------

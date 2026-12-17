@@ -515,12 +515,15 @@ func fetchMasqueEndpointsForce() []masqueEndpoint {
 	type result struct {
 		idx int
 		eps []masqueEndpoint
+		err string
 	}
 	ch := make(chan result, len(sources))
 	for i, src := range sources {
 		go func(i int, src endpointSource) {
 			var got []masqueEndpoint
-			if txt, err := epFetchText(src.URL, 4*time.Second); err == nil {
+			// v61.8.9 拉取失败自动重试一轮，不再一次失败就退回旧缓存
+			txt, ferr := epFetchTextRetry(src.URL, 4*time.Second)
+			if ferr == nil {
 				for _, ln := range strings.Split(txt, "\n") {
 					if ep, ok := parseEndpointLine(ln); ok {
 						ep.Label = src.Label
@@ -528,13 +531,21 @@ func fetchMasqueEndpointsForce() []masqueEndpoint {
 					}
 				}
 			}
-			ch <- result{i, got}
+			errStr := ""
+			if ferr != nil {
+				errStr = ferr.Error()
+			}
+			ch <- result{i, got, errStr}
 		}(i, src)
 	}
 	byIdx := make([][]masqueEndpoint, len(sources))
+	firstFetchErr := ""
 	for range sources {
 		r := <-ch
 		byIdx[r.idx] = r.eps
+		if r.err != "" && firstFetchErr == "" {
+			firstFetchErr = r.err
+		}
 	}
 	fetched := 0
 	counts := map[string]int{}
@@ -573,12 +584,12 @@ func fetchMasqueEndpointsForce() []masqueEndpoint {
 			var cache endpointCache
 			if json.Unmarshal(b, &cache) == nil && cache.Account == setting.AccountType && len(cache.Endpoints) > 0 {
 				eps = filterOfficialEndpoints(cache.Endpoints)
-				setEndpointInfo(fmt.Sprintf("端点订阅拉取失败，用上次缓存（%s，%d条）", cache.At.Format("01-02 15:04"), len(eps)))
+				setEndpointInfo(fmt.Sprintf("端点订阅拉取失败（%s），用上次缓存（%s，%d条）", shortFetchErr(firstFetchErr), cache.At.Format("01-02 15:04"), len(eps)))
 			}
 		}
 		if len(eps) == 0 {
 			eps = builtinEndpoints(setting.AccountType)
-			setEndpointInfo(fmt.Sprintf("端点订阅拉取失败，用内置快照（2026-12-13，%d条）", len(eps)))
+			setEndpointInfo(fmt.Sprintf("端点订阅拉取失败（%s），用内置快照（2026-12-13，%d条）", shortFetchErr(firstFetchErr), len(eps)))
 		}
 	}
 	// v57：按模式过滤 + IPv4 补齐（优选订阅全是官方段被过滤后

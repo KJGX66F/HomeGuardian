@@ -130,7 +130,7 @@ func TestV37PanelAndStructure(t *testing.T) {
 	}
 	s := renderGuardianPanel(string(b))
 	for _, want := range []string{
-		"住宅守护 v61.8.5", "startGuardUntil", "startGuardScope='warp'",
+		"住宅守护 v61.8.10", "startGuardUntil", "startGuardScope='warp'",
 		"正在重新连接…", "document.getElementById('swWarp').classList.add('on')",
 	} {
 		if !strings.Contains(s, want) {

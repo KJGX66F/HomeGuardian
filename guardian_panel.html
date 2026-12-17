@@ -74,6 +74,7 @@ input[type=number]{width:200px}
 .home-top{text-align:center;margin-top:6px}
 .home-node{font-size:16px;font-weight:700;word-break:break-all}
 .home-delay{color:#86efac;font-size:14px;margin-top:2px;min-height:21px}
+.home-warn{display:none;margin:10px auto 0;max-width:640px;background:rgba(185,28,28,.22);border:2px solid #ef4444;color:#fecaca;font-size:16px;font-weight:800;line-height:1.6;padding:10px 16px;border-radius:12px}
 .circle-wrap{display:flex;justify-content:center;margin:22px 0 8px}
 .circle{width:196px;height:196px;border-radius:50%;border:10px solid rgba(255,255,255,.16);background:radial-gradient(circle at 50% 38%,#1d6a3e,#0f2e1d 72%);color:#ecfdf5;cursor:pointer;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:5px;box-shadow:0 14px 38px rgba(0,0,0,.45),inset 0 0 0 7px rgba(255,255,255,.06);transition:all .35s;font-family:inherit}
 .circle:hover{transform:scale(1.025)}
@@ -160,6 +161,7 @@ input[type=number]{width:200px}
 <div class="home-top">
 <div class="home-node" id="homeNode">未连接</div>
 <div class="home-delay" id="homeDelay">点大按钮一键连接（WARP + 住宅）</div>
+<div class="home-warn" id="homeWarn">⚠️ 当前为纯 WARP 模式，如需住宅IP，请去住宅页手动刷新住宅IP，再手动连接</div>
 </div>
 <div class="circle-wrap"><button class="circle" id="btnCircle"><span class="cstate" id="circleState">未连接</span><span class="csub" id="circleSub">点击连接</span></button></div>
 <div class="prog" id="homeProg" style="margin:0 auto"><div class="prog-track"><div class="prog-bar" id="homeProgBar"></div></div><div class="prog-text" id="homeProgText"></div></div>
@@ -804,9 +806,9 @@ function renderHome(d){
   if(homeOn){connectAllHome=false;homeFailNote=false;}
   if(connectAllHome && connectAllHomeSeen && warpOn && !homeOn && !homeStarting && d.lastError){
     connectAllHome=false; homeFailNote=true;
-    toast('住宅没连上，WARP 保持连接可正常使用。去住宅页手动刷新住宅，再手动连接。');
+    toast('当前为纯 WARP 模式，如需住宅IP，请去住宅页手动刷新住宅IP，再手动连接');
   }
-  if(homeFailNote && warpOn && !homeOn) document.getElementById('homeDelay').textContent='住宅没连上，WARP 保持连接可正常使用。去住宅页手动刷新住宅，再手动连接。';
+  document.getElementById('homeWarn').style.display=(homeFailNote && warpOn && !homeOn)?'block':'none';
   if(!warpOn && !homeOn) homeFailNote=false;
   if(connectAll && !warpOn && !warpStarting && d.warpError) connectAll=false;
 }

@@ -108,7 +108,7 @@ func TestV38ProbeFailureInBugReport(t *testing.T) {
 		t.Fatal("部分 BUG 报告也应含探活失败原因")
 	}
 	st := guardianStatus()
-	if st["lastProbeError"] == "" || st["version"] != "v61.8.5" {
+	if st["lastProbeError"] == "" || st["version"] != "v61.8.10" {
 		t.Fatalf("状态应含探活原因与 v41：%v %v", st["lastProbeError"], st["version"])
 	}
 }

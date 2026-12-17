@@ -6,12 +6,12 @@ import (
 	"testing"
 )
 
-// v61.8.5 回归：订阅拉取失败、缓存 25 条 IPv6 时，proxy group
+// v61.8.10 回归：订阅拉取失败、缓存 25 条 IPv6 时，proxy group
 // 「前置测试」引用不存在节点「前置-01」。根因：flow 风格 / name
 // 不在首行的订阅条目改名失败，组引用与 proxies 定义对不上；
 // 缓存重复端点还会产生重名定义。修复后组引用必须全部有定义。
 func TestV615FrontGroupRefsExist(t *testing.T) {
-	if guardianVersion != "v61.8.5" {
+	if guardianVersion != "v61.8.10" {
 		t.Fatalf("version=%s", guardianVersion)
 	}
 	// flow 风格 + name 不在首行 + 正常风格

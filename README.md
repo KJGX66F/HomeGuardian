@@ -1,6 +1,6 @@
 # 住宅守护 HomeGuardian
 
-免费住宅 IP 链式守护软件：WARP MASQUE 打底 + VPN Gate 家宽住宅出口，断线自动接上备用节点。电脑 + 安卓双平台 v0.58.0 已上线，均已真机验证。
+免费住宅 IP 链式守护软件：WARP MASQUE 打底 + VPN Gate 家宽住宅出口，断线自动接上备用节点。电脑 + 安卓双平台 v61.8.10 已上线，均已真机验证。
 
 ## 🔴 免责声明
 
@@ -11,11 +11,13 @@
 
 ## 使用视频教程
 
-纯小白照着视频做就行：**[▶ 住宅守护使用视频教程（YouTube）](https://www.youtube.com/watch?v=66eOYVhqXUo)**（完整教程，从头看）
+纯小白照着视频做就行：**[▶ 住宅守护使用视频教程（电脑版，YouTube）](https://www.youtube.com/watch?v=66eOYVhqXUo)**（完整教程，从头看）
+
+安卓版实测中，视频教程随后补上；操作和电脑版一样，打开点一键连接即可。
 
 三步上手：
 
-1. 到 [Releases 下载 v0.58.0](https://github.com/KJGX66F/HomeGuardian/releases/tag/v0.58.0)：电脑下 Windows zip，手机下安卓 APK
+1. 到 [Releases 下载 v61.8.10](https://github.com/KJGX66F/HomeGuardian/releases/tag/v0.61.8.10)：电脑下 Windows zip，手机下安卓 APK
 2. 电脑解压后双击「住宅守护.exe」；安卓直接安装 APK（覆盖安装保留账户）
 3. 先开连接① 纯 WARP，连通后再开连接② 住宅守护，看住宅出口 IP
 

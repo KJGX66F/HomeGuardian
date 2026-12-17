@@ -68,8 +68,11 @@ func setZeroLog(on bool) {
 const kernelLogMemCap = 256 << 10
 
 type memLogBuffer struct {
-	mu  sync.Mutex
-	buf []byte
+	mu         sync.Mutex
+	buf        []byte
+	pending    []byte // v61.8.9 未凑满一行的残片
+	spamSeen   bool   // v61.8.9 已留过一条 IPv6 不可达警告
+	spamHidden int    // v61.8.9 已合并的同类警告数
 }
 
 var kernelLogMem = &memLogBuffer{}
@@ -77,17 +80,51 @@ var kernelLogMem = &memLogBuffer{}
 func (m *memLogBuffer) Write(p []byte) (int, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	m.buf = append(m.buf, p...)
+	// v61.8.9 按行去重：IPv6 不可达警告连续刷屏只留第一条，
+	// 其余合并计数，避免挤掉 256KB 缓冲里的有用日志。
+	m.pending = append(m.pending, p...)
+	for {
+		i := indexByte(m.pending, '\n')
+		if i < 0 {
+			break
+		}
+		line := string(m.pending[:i+1])
+		m.pending = m.pending[i+1:]
+		if isUnreachableSpamLine(line) {
+			if m.spamSeen {
+				m.spamHidden++
+				continue
+			}
+			m.spamSeen = true
+			m.buf = append(m.buf, line...)
+			continue
+		}
+		if m.spamHidden > 0 {
+			m.buf = append(m.buf, []byte(fmt.Sprintf("（同类 IPv6 不可达警告已合并 %d 条）\n", m.spamHidden))...)
+			m.spamHidden = 0
+		}
+		m.spamSeen = false
+		m.buf = append(m.buf, line...)
+	}
 	if len(m.buf) > kernelLogMemCap {
 		m.buf = append([]byte{}, m.buf[len(m.buf)-kernelLogMemCap:]...)
 	}
 	return len(p), nil
 }
 
+func indexByte(b []byte, c byte) int {
+	for i, x := range b {
+		if x == c {
+			return i
+		}
+	}
+	return -1
+}
+
 func (m *memLogBuffer) String() string {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	return string(m.buf)
+	return string(m.buf) + string(m.pending)
 }
 
 func (m *memLogBuffer) Len() int {
@@ -108,6 +145,9 @@ func (m *memLogBuffer) Since(offset int) string {
 func (m *memLogBuffer) Clear() {
 	m.mu.Lock()
 	m.buf = nil
+	m.pending = nil
+	m.spamSeen = false
+	m.spamHidden = 0
 	m.mu.Unlock()
 }
 
@@ -267,7 +307,15 @@ func trimEndpointRankForReport(rank []endpointRankItem) []endpointRankItem {
 }
 
 func buildBugReport() string {
-	guardian.mu.Lock()
+	// v61.8.9 状态锁忙不死等：连接操作持锁时报告生成曾拖到超时
+	// 走兜底。最多等约 1 秒，拿不到也照常出报告（状态字段为空）。
+	locked := false
+	for i := 0; i < 20 && !locked; i++ {
+		locked = guardian.mu.TryLock()
+		if !locked {
+			time.Sleep(50 * time.Millisecond)
+		}
+	}
 	st := map[string]interface{}{
 		"warpOn": guardian.warpOn, "warpStarting": guardian.warpStarting,
 		"warpPhase": guardian.warpPhase, "warpPct": guardian.warpPct,
@@ -284,7 +332,11 @@ func buildBugReport() string {
 		"lastProbeError":   guardian.lastProbeError, "lastProbeTarget": guardian.lastProbeTarget,
 		"probeDiag": guardian.probeDiag, "warpProto": guardian.warpProto,
 	}
-	guardian.mu.Unlock()
+	if locked {
+		guardian.mu.Unlock()
+	} else {
+		st["stateLockBusy"] = "状态锁忙，连接状态字段可能为空"
+	}
 	store := loadWarpAccounts()
 	curName, curTail := "", ""
 	if cur := store.current(); cur != nil {
@@ -372,8 +424,8 @@ func partialBugReport(timeout time.Duration) string {
 func kernelLogTailFull() string {
 	text := kernelLogMem.String()
 	if strings.TrimSpace(text) == "" {
-		if b, err := os.ReadFile(filepath.Join(guardianDir(), "mihomo.log")); err == nil {
-			text = string(b)
+		if tail, err := readFileTail(filepath.Join(guardianDir(), "mihomo.log"), 64<<10); err == nil {
+			text = tail
 		}
 	}
 	if strings.TrimSpace(text) == "" {

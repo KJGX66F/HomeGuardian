@@ -87,7 +87,7 @@ func TestV35BugReportTimeout(t *testing.T) {
 	if time.Since(start) > 3*time.Second {
 		t.Fatal("BUG 生成超时后应立刻出部分报告")
 	}
-	for _, want := range []string{"部分", "版本：v61.8.5", "已脱敏"} {
+	for _, want := range []string{"部分", "版本：v61.8.10", "已脱敏"} {
 		if !strings.Contains(r, want) {
 			t.Fatalf("部分报告缺 %q: %s", want, r)
 		}
@@ -116,7 +116,7 @@ func TestV35DisconnectAndPanel(t *testing.T) {
 		t.Fatal(err)
 	}
 	s := renderGuardianPanel(string(b))
-	for _, want := range []string{"住宅守护 v61.8.5", "fetchBugReport", "AbortController", "8000", "本地兜底报告"} {
+	for _, want := range []string{"住宅守护 v61.8.10", "fetchBugReport", "AbortController", "8000", "本地兜底报告"} {
 		if !strings.Contains(s, want) {
 			t.Fatalf("面板缺 v35 元素 %q", want)
 		}

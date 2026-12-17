@@ -1,8 +1,8 @@
 <?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
     package="com.kjgx.homeguardian"
-    android:versionCode="6185"
-    android:versionName="0.61.8.5-prototype">
+    android:versionCode="61810"
+    android:versionName="0.61.8.10-prototype">
 
     <uses-sdk android:minSdkVersion="26" android:targetSdkVersion="34" />
 
