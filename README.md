@@ -1,6 +1,6 @@
 # 住宅守护 HomeGuardian
 
-免费住宅 IP 链式守护软件：WARP MASQUE 打底 + VPN Gate 家宽住宅出口，断线自动接上备用节点。电脑 + 安卓双平台 v61.8.10 已上线，均已真机验证。
+免费住宅 IP 链式守护软件：WARP MASQUE 打底 + VPN Gate 家宽住宅出口，断线自动接上备用节点。电脑 + 安卓双平台 v61.8.25 已上线，均已真机验证。
 
 ## 🔴 免责声明
 
@@ -17,14 +17,14 @@
 
 三步上手：
 
-1. 到 [Releases 下载 v61.8.10](https://github.com/KJGX66F/HomeGuardian/releases/tag/v0.61.8.10)：电脑下 Windows zip，手机下安卓 APK
+1. 到 [Releases 下载 v61.8.25](https://github.com/KJGX66F/HomeGuardian/releases/tag/v0.61.8.25)：电脑下 Windows zip，手机下安卓 APK
 2. 电脑解压后双击「住宅守护.exe」；安卓直接安装 APK（覆盖安装保留账户）
 3. 先开连接① 纯 WARP，连通后再开连接② 住宅守护，看住宅出口 IP
 
 在 GitHub 提交问题：
 1. 打开 https://github.com/KJGX66F/HomeGuardian/issues ，登录 GitHub 账号（没有就免费注册）
 2. 点右上角绿色 New issue 按钮
-3. 标题写清问题，如「电脑版第一步连不上」
+3. 标题自己写清问题，别照抄别人的
 4. 正文粘贴面板一键 BUG 报告，并写明电脑/手机、卡在第几步、面板提示什么
 5. 点 Submit new issue 提交，我会回复处理
 
