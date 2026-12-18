@@ -153,12 +153,32 @@ func androidHomeStart(cc string, pinned bool, prefIP string) error {
 	guardian.mu.Lock()
 	warpOn, homeOn, curCC := guardian.warpOn, guardian.homeOn, guardian.country
 	guardian.mu.Unlock()
+	localPort, viaLocal := androidLocalProxyPort(chainEnabled(), warpOn, loadGuardianLocalPort())
 	if eng == nil || !warpOn {
-		err := fmt.Errorf("先开启连接① WARP，住宅守护才能经隧道链式拨家宽")
-		guardian.mu.Lock()
-		guardian.lastError = err.Error()
-		guardian.mu.Unlock()
-		return err
+		if !viaLocal {
+			err := fmt.Errorf("先开启连接① WARP，或在链式加速里填本地代理端口（Clash/FlClash 开启后），住宅守护才能拨家宽")
+			guardian.mu.Lock()
+			guardian.lastError = err.Error()
+			guardian.mu.Unlock()
+			return err
+		}
+		// v61.8.17 住宅专用引擎：先经本地代理拨号过真通门禁，
+		// 通过后才建 TUN 接管；全灭不碰网络、无残留。
+		acctV4 := net.ParseIP("172.16.0.2")
+		if acct := currentMasqueAccount(); acct != nil {
+			if ip := net.ParseIP(stripAddrPrefix(acct.V4)); ip != nil {
+				acctV4 = ip
+			}
+		}
+		engCtx, engCancel := context.WithCancel(context.Background())
+		_ = engCtx
+		eng = &usqueEngine{cancel: engCancel, done: make(chan struct{}), acctV4: acctV4, homeOnly: true}
+		usqueMu.Lock()
+		usqueActive = eng
+		usqueMu.Unlock()
+		engineLogf("住宅经本地代理端口 %d 拨家宽（连接①未开，链式加速）", localPort)
+	} else {
+		localPort = 0 // WARP 已开保持原路径，不抢本地代理
 	}
 	if homeOn {
 		if curCC == cc {
@@ -197,7 +217,7 @@ func androidHomeStart(cc string, pinned bool, prefIP string) error {
 			setHomeProgress(40, note)
 			prefIP = ""
 		}
-		if err := androidHomeAttempt(eng, tryCC, prefIP); err != nil {
+		if err := androidHomeAttempt(eng, tryCC, prefIP, localPort); err != nil {
 			lastErr = err
 			continue
 		}
@@ -213,13 +233,16 @@ func androidHomeStart(cc string, pinned bool, prefIP string) error {
 		guardian.lastError = lastErr.Error()
 	}
 	guardian.mu.Unlock()
+	if eng.homeOnly {
+		stopUsqueEngine() // 住宅专用引擎全灭拆除，不留 TUN/VPN 残留
+	}
 	if lastErr != nil {
 		return lastErr
 	}
 	return fmt.Errorf("家宽节点拨号失败")
 }
 
-func androidHomeAttempt(eng *usqueEngine, cc, prefIP string) error {
+func androidHomeAttempt(eng *usqueEngine, cc, prefIP string, localPort int) error {
 	setHomeProgress(8, "正在准备家宽节点列表…")
 	nodes := filtered(cc, "", true, 0) // v49 UDP+TCP 都收，UDP 优先
 	if len(nodes) == 0 {
@@ -231,6 +254,15 @@ func androidHomeAttempt(eng *usqueEngine, cc, prefIP string) error {
 		if n.HasConfig && n.IP != "" && n.cfgOrig != "" {
 			cands = append(cands, n)
 		}
+	}
+	if localPort > 0 {
+		tcpOnly := cands[:0]
+		for _, n := range cands {
+			if n.Proto == "tcp" {
+				tcpOnly = append(tcpOnly, n)
+			}
+		}
+		cands = tcpOnly // 本地代理只拨 TCP，UDP 节点跳过
 	}
 	cands = orderHomeCandidatesV51(cands, prefIP) // v51 指定>TCP优先>UDP后试
 	if len(cands) > 8 {
@@ -259,9 +291,9 @@ func androidHomeAttempt(eng *usqueEngine, cc, prefIP string) error {
 				return err
 			}
 			setHomeProgress(15+70*i/len(cands),
-				fmt.Sprintf("正在经 WARP 拨%s家宽 %s（第 %d/%d 条）…", countryLabel(cc), n.IP, i+1, len(cands)))
-			engineLogf("住宅拨号 第 %d/%d 条：%s %s:%d %s（经 WARP 隧道）", i+1, len(cands), n.Country, n.IP, n.Port, n.Proto)
-			ch, err := dialHomeNode(eng, n)
+				fmt.Sprintf("正在拨%s家宽 %s（第 %d/%d 条）…", countryLabel(cc), n.IP, i+1, len(cands)))
+			engineLogf("住宅拨号 第 %d/%d 条：%s %s:%d %s（%s）", i+1, len(cands), n.Country, n.IP, n.Port, n.Proto, homeDialVia(localPort))
+			ch, err := dialHomeNodeVia(eng, n, localPort)
 			if err != nil {
 				lastErr = err
 				engineLogf("住宅拨号失败 %s：%s", n.IP, classifyHomeDialError(err))
@@ -325,6 +357,27 @@ func androidHomeAttempt(eng *usqueEngine, cc, prefIP string) error {
 			} else {
 				engineLogf("住宅节点 %s 测速未测到（%v），保留该节点", n.IP, merr)
 			}
+			if eng.homeOnly && eng.tun == nil {
+				// 门禁已过才建 TUN 接管（安卓单 VPN：建 TUN 会顶掉
+				// Clash 的 VPN，本地代理须在代理模式下保持运行）
+				setHomeProgress(92, "家宽已真通，正在请求 VPN 权限接管…")
+				tun, terr := vpnRequestFd(60*time.Second, opCancelChan())
+				if terr != nil {
+					eng.chain.Store(nil)
+					ch.cancel()
+					ch.raw.Close()
+					return terr
+				}
+				eng.tun = tun
+				engCtx, engCancel := context.WithCancel(context.Background())
+				eng.cancel = engCancel
+				go usquePump(engCtx, eng)
+				guardian.mu.Lock()
+				guardian.vpnOn = true
+				guardian.vpnVerified = true
+				guardian.vpnPhase = "全机接管已开启（住宅专用，经本地代理）"
+				guardian.mu.Unlock()
+			}
 			name := fmt.Sprintf("%s家宽 %s", n.Country, n.IP)
 			guardian.mu.Lock()
 			guardian.homeOn = true
@@ -341,7 +394,7 @@ func androidHomeAttempt(eng *usqueEngine, cc, prefIP string) error {
 			} else {
 				setHomeProgress(100, "住宅守护已连通，住宅出口已实测")
 			}
-			engineLogf("住宅链已接通：%s，家宽分配地址 %s，出口 %s，流量经 WARP→家宽出口", name, ch.localIP, exitIP)
+			engineLogf("住宅链已接通：%s，家宽分配地址 %s，出口 %s，流量经%s→家宽出口", name, ch.localIP, exitIP, homeDialVia(localPort))
 			return nil
 		}
 	}
@@ -349,8 +402,16 @@ func androidHomeAttempt(eng *usqueEngine, cc, prefIP string) error {
 		countryLabel(cc), len(cands), classifyHomeDialError(lastErr))
 }
 
-// dialHomeNode 解析节点配置并经 WARP 隧道拨 OpenVPN。
-func dialHomeNode(eng *usqueEngine, n Node) (*homeChain, error) {
+func homeDialVia(localPort int) string {
+	if localPort > 0 {
+		return fmt.Sprintf("本地代理端口 %d", localPort)
+	}
+	return "WARP 隧道"
+}
+
+// dialHomeNodeVia 解析节点配置拨 OpenVPN：localPort>0 经本地代理
+// （SOCKS5/HTTP CONNECT，只 TCP），否则经 WARP 隧道原路径。
+func dialHomeNodeVia(eng *usqueEngine, n Node, localPort int) (*homeChain, error) {
 	cfg, err := ovpn.ParseConfig([]byte(n.cfgOrig))
 	if err != nil {
 		return nil, fmt.Errorf("节点配置解析失败：%v", err)
@@ -359,6 +420,12 @@ func dialHomeNode(eng *usqueEngine, n Node) (*homeChain, error) {
 	cfg.MTU = usqueMTU
 	cfg.Logger = log.New(engineLogWriter{}, "openvpn ", 0)
 	cfg.DialContext = func(ctx context.Context, network, address string) (net.Conn, error) {
+		if localPort > 0 {
+			if strings.HasPrefix(network, "udp") {
+				return nil, fmt.Errorf("本地代理路径只支持 TCP 家宽节点")
+			}
+			return dialViaLocalProxy(ctx, localPort, address)
+		}
 		if strings.HasPrefix(network, "udp") {
 			return warpDialUDP(eng, address) // v49 UDP 优先，避 TCP 套 TCP
 		}
@@ -405,10 +472,17 @@ func homeChainPump(eng *usqueEngine, ch *homeChain) {
 				if guardian.homeOn {
 					guardian.homeOn = false
 					guardian.exitIP = ""
-					guardian.lastError = "住宅链中断，已自动回纯 WARP 出口；点开关重新拨家宽"
+					if eng.homeOnly {
+						guardian.lastError = "住宅链中断（本地代理可能已停），已断开；确认 Clash/FlClash 还开着再点开关重拨"
+					} else {
+						guardian.lastError = "住宅链中断，已自动回纯 WARP 出口；点开关重新拨家宽"
+					}
 				}
 				guardian.mu.Unlock()
-				engineLogf("住宅链中断：%v，已回纯 WARP 出口", err)
+				engineLogf("住宅链中断：%v", err)
+				if eng.homeOnly {
+					stopUsqueEngine()
+				}
 			}
 			return
 		}
@@ -447,9 +521,16 @@ func stopAndroidHome() {
 		return
 	}
 	if ch := eng.chain.Swap(nil); ch != nil {
-		engineLogf("住宅链已断开，回纯 WARP 出口（连接①不断）")
 		ch.cancel()
 		ch.raw.Close()
+		if eng.homeOnly {
+			engineLogf("住宅链已断开（住宅专用模式，拆 TUN）")
+			stopUsqueEngine()
+		} else {
+			engineLogf("住宅链已断开，回纯 WARP 出口（连接①不断）")
+		}
+	} else if eng.homeOnly {
+		stopUsqueEngine()
 	}
 }
 

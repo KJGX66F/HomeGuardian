@@ -6,7 +6,7 @@ import (
 	"testing"
 )
 
-// v61.8.10 退出后其他 VPN 连不上：退出同步拆除接管、恢复清死地址、
+// v61.8.11 退出后其他 VPN 连不上：退出同步拆除接管、恢复清死地址、
 // 启动清理异常退出残留代理。
 func TestV616ExitRestoresProxy(t *testing.T) {
 	g, _ := os.ReadFile("guardian.go")
@@ -23,7 +23,7 @@ func TestV616ExitRestoresProxy(t *testing.T) {
 	if !strings.Contains(string(m), "sysProxyCleanupStale()") {
 		t.Fatal("启动必须清理残留代理")
 	}
-	if guardianVersion != "v61.8.10" {
-		t.Fatalf("版本应 v61.8.10，实际 %s", guardianVersion)
+	if guardianVersion != "v61.8.25" {
+		t.Fatalf("版本应 v61.8.25，实际 %s", guardianVersion)
 	}
 }

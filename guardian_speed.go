@@ -49,8 +49,12 @@ func candidatePriority(name, manual, lastGood string) int {
 		return 2 // v59 用户手填端点优先试，不被默认池淹没
 	case strings.HasPrefix(name, "自定义·"):
 		return 3
+	case isOfficialSegName(name):
+		return 95 // v61.8.23 官方段尾部兜底：最低档，前面全灭才轮到
 	case strings.Contains(name, "官方兜底"):
 		return 90
+	case strings.HasPrefix(name, randomIPv4Label+"·"):
+		return 15 // v61.8.12 随机化 IPv4：排在固定优选前，首波就试
 	case strings.Contains(name, " SNI="):
 		return 70 // v61.3 SNI 轮换兜底，默认名先连
 	case strings.Contains(name, "投稿中继"):
@@ -68,8 +72,8 @@ func candidatePriority(name, manual, lastGood string) int {
 func planWarpCandidates(names []string, pref, manual, lastGood string) (h3, h2 []string) {
 	pref = normalizeIPPref(pref)
 	for _, n := range names {
-		if endpointNameIsOfficial(n) {
-			continue // v41 官方段永不入选
+		if endpointNameIsOfficial(n) && !isOfficialSegName(n) {
+			continue // v41 订阅官方段永不入选（生成的官方段条目除外）
 		}
 		if pref != "auto" && endpointFamily(n) != pref {
 			continue
@@ -144,8 +148,17 @@ func endpointSourceLabel(name string) string {
 func planWarpRaceCandidates(names []string, pref, manual, lastGood string, ipv6Available bool) []string {
 	pref = normalizeIPPref(pref)
 	var filtered []string
-	var v4Fallback []string // v61.5 IPv6 模式的 IPv4 兜底（见函数尾）
+	var v4Fallback []string  // v61.5 IPv6 模式的 IPv4 兜底（见函数尾）
+	var officialSeg []string // v61.8.23 官方段尾部兜底，钉计划尾部
 	for _, n := range names {
+		if isOfficialSegName(n) {
+			// 自动/手动 IPv4 入计划尾部；手动 IPv6 不入（生成侧
+			// 已同条件，这里再挡一层：切到 IPv6 后旧条目不试）
+			if officialSegAllowed(pref) {
+				officialSeg = append(officialSeg, n)
+			}
+			continue
+		}
 		if endpointNameIsOfficial(n) {
 			continue // v41 官方段永不入选
 		}
@@ -274,6 +287,60 @@ func planWarpRaceCandidates(names []string, pref, manual, lastGood string, ipv6A
 		merged := append([]string{}, out[:pos]...)
 		merged = append(merged, v4Fallback...)
 		out = append(merged, out[pos:]...)
+	}
+	if len(officialSeg) > 0 {
+		if pref == "auto" {
+			// v61.8.25：自动模式官方段进第一波并行试。v61.8.24
+			// 提前到第二波仍不够：冷启动首波 16 条全是死路
+			// （188 快照整段被拦/IPv6 不可达）把竞速预算耗掉，
+			// 第二波官方段轮到已超时，用户第一次连不上、第二
+			// 次池热才通。现把前 3 条官方段散插进首波 16 条
+			// （并发上限 16，第一波就并行试到），其余紧跟首波
+			// 之后。官方段只是并行多几条，正常端点成功路径
+			// 不变慢；截断保底仍由 capWarpPlanned 保证。
+			merged := make([]string, 0, len(out)+len(officialSeg))
+			inserted := 0
+			for i, n := range out {
+				merged = append(merged, n)
+				if (i == 3 || i == 7 || i == 11) && inserted < len(officialSeg) && inserted < 3 {
+					merged = append(merged, officialSeg[inserted])
+					inserted++
+				}
+				if i == 15 && inserted < len(officialSeg) {
+					merged = append(merged, officialSeg[inserted:]...)
+					inserted = len(officialSeg)
+				}
+			}
+			if inserted < len(officialSeg) {
+				merged = append(merged, officialSeg[inserted:]...)
+			}
+			out = merged
+		} else {
+			// 手动 IPv4 行为不变：官方段钉尾部（截断时由
+			// capWarpPlanned 保底保留，不再被切掉）。
+			out = append(out, officialSeg...)
+		}
+	}
+	return out
+}
+
+// capWarpPlanned v61.8.24：竞速计划截断保底——正常端点最多
+// maxNormal 条，官方段条目无论排在哪都保留。旧版按
+// 48+官方段条数整段截断，快照变体超过 48 条时尾部官方段
+// 恰好落在截断线外被切掉，自动模式永远轮不到。
+func capWarpPlanned(planned []string, maxNormal int) []string {
+	var out []string
+	normal := 0
+	for _, n := range planned {
+		if isOfficialSegName(n) {
+			out = append(out, n)
+			continue
+		}
+		if normal >= maxNormal {
+			continue
+		}
+		normal++
+		out = append(out, n)
 	}
 	return out
 }
@@ -433,8 +500,9 @@ func loadLastGood() lastGoodEndpoint {
 	if b, err := os.ReadFile(lastGoodFile()); err == nil {
 		json.Unmarshal(b, &lg)
 	}
-	if endpointNameIsOfficial(lg.Name) {
-		// v41：上次成功记忆若是官方段（假通后重置的那种）直接清除
+	if endpointNameIsOfficial(lg.Name) && !isOfficialSegName(lg.Name) {
+		// v41：上次成功记忆若是订阅官方段（假通后重置的那种）清除；
+		// v61.8.23 生成的官方段条目实测能通，允许记为上次成功
 		os.Remove(lastGoodFile())
 		return lastGoodEndpoint{}
 	}
@@ -442,8 +510,8 @@ func loadLastGood() lastGoodEndpoint {
 }
 
 func saveLastGood(name string, delay int) {
-	if endpointNameIsOfficial(name) {
-		return // v41 官方段不记为上次成功
+	if endpointNameIsOfficial(name) && !isOfficialSegName(name) {
+		return // v41 订阅官方段不记为上次成功；生成条目可记（v61.8.23）
 	}
 	b, _ := json.Marshal(lastGoodEndpoint{Name: name, Delay: delay, At: time.Now()})
 	os.WriteFile(lastGoodFile(), b, 0o600)

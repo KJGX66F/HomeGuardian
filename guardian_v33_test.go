@@ -77,7 +77,7 @@ func TestV33PanelDisconnectExit(t *testing.T) {
 		t.Fatal(err)
 	}
 	html := renderGuardianPanel(string(b))
-	for _, want := range []string{"住宅守护 v61.8.10", "warpOn||warpStarting", "homeOn||homeStarting", "点击断开", "AndroidBridge.exitApp(); return"} {
+	for _, want := range []string{"住宅守护 v61.8.25", "warpOn||warpStarting", "homeOn||homeStarting", "点击断开", "AndroidBridge.exitApp(); return"} {
 		if !strings.Contains(html, want) {
 			t.Fatalf("面板缺 v33 元素 %q", want)
 		}

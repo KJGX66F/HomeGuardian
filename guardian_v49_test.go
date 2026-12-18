@@ -11,15 +11,15 @@ import (
 )
 
 func TestV49VersionAndManifest(t *testing.T) {
-	if guardianVersion != "v61.8.10" || guardianVersionLabel != "v61.8.10" {
+	if guardianVersion != "v61.8.25" || guardianVersionLabel != "v61.8.25" {
 		t.Fatalf("version = %s/%s, want v51", guardianVersion, guardianVersionLabel)
 	}
 	manifest, err := os.ReadFile("android-app/AndroidManifest.xml")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(string(manifest), `android:versionCode="61810"`) ||
-		!strings.Contains(string(manifest), `android:versionName="0.61.8.10-prototype"`) {
+	if !strings.Contains(string(manifest), `android:versionCode="61825"`) ||
+		!strings.Contains(string(manifest), `android:versionName="0.61.8.25-prototype"`) {
 		t.Fatal("manifest 版本未升 v61")
 	}
 	if homeMSSClamp != 1160 {

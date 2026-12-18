@@ -691,5 +691,38 @@ func masqueFronts() []frontProxy {
 			}
 		}
 	}
+	// v61.8.12 随机化 IPv4 前置：188.114 固定端点被整段重置时
+	// 靠随机最后一位/端口/SNI 躲检测（安卓同款生成器）。Mihomo
+	// masque 条目 sni 字段可写，随机 SNI 一并带上；竞速优先级
+	// 见 candidatePriority，随机条目排进前三波而不是垫底。
+	if poolHasWarpIPv4(eps) {
+		for _, sp := range randomizedIPv4Attempts(8, nil) {
+			out = append(out, build(sp.EP, sp.H2, sp.SNI))
+		}
+	}
+	// v61.8.23 官方段尾部兜底：自动/手动 IPv4 都生成（手动
+	// IPv6 不加），竞速优先级最低（candidatePriority 95），
+	// planWarpRaceCandidates 钉计划尾部、不挤正常端点。订阅里
+	// 的官方端点仍被上面的 filterOfficialEndpoints 过滤。
+	// 上次成功是官方段时把原条目一并生成，秒连路径优先试它。
+	if officialSegAllowed(loadEndpointSetting().ipPref()) {
+		seenName := map[string]bool{}
+		for _, f := range out {
+			seenName[f.Name] = true
+		}
+		addOfficial := func(sp warpAttemptSpec) {
+			f := build(sp.EP, sp.H2, sp.SNI)
+			if !seenName[f.Name] {
+				seenName[f.Name] = true
+				out = append(out, f)
+			}
+		}
+		if sp, ok := parseOfficialSegName(loadLastGood().Name); ok {
+			addOfficial(sp)
+		}
+		for _, sp := range officialSegAttempts(6, nil) {
+			addOfficial(sp)
+		}
+	}
 	return out
 }

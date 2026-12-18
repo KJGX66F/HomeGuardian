@@ -63,7 +63,7 @@ func TestModeStatusAndroid(t *testing.T) {
 // v32 面板安卓说明更新为全机接管用法，旧误导文案清除。
 func TestPanelAndroidVpnNote(t *testing.T) {
 	html := renderGuardianPanel(guardianPanelHTML)
-	for _, want := range []string{"全机接管", "VPN 图标", "住宅守护 v61.8.10", "vpnOn"} {
+	for _, want := range []string{"全机接管", "VPN 图标", "住宅守护 v61.8.25", "vpnOn"} {
 		if !strings.Contains(html, want) {
 			t.Fatalf("面板缺 v32 元素 %q", want)
 		}

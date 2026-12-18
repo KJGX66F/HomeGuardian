@@ -6,7 +6,7 @@ import (
 	"testing"
 )
 
-// v61.8.10 第一条可用住宅立即采用 + 断开拆 VPN 残留回归。
+// v61.8.11 第一条可用住宅立即采用 + 断开拆 VPN 残留回归。
 func TestV6189FirstHomeAdoptAndVpnTeardown(t *testing.T) {
 	if shouldSwitchSlowHome(0.5, true) {
 		t.Fatal("slow but verified home must be adopted immediately")

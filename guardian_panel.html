@@ -312,14 +312,16 @@ input[type=number]{width:200px}
 </div><div class="card">
 <details open>
 <summary>链式加速（连不上 / 觉得慢时用）</summary>
-<p class="muted">填机场订阅或本地代理端口后，连接②不用等①也能开。订阅只存本机。</p>
+<div class="switchrow"><div class="txt"><div class="t">链式加速开关</div><div class="d">关：不走机场/本地代理前置，住宅只经连接① WARP</div></div><button class="sw on" id="swChain" aria-label="链式加速开关"></button></div>
+<p class="muted" id="chainDesc">填机场订阅或本地代理端口后，连接②不用等①也能开。订阅只存本机。</p>
 <input id="gSub" type="password" placeholder="自己的机场订阅链接（Clash 格式，可选）">
-<p class="muted">没有节点链接的免费 VPN：先在它软件里开启代理，再填它的本地代理端口（Clash 一般 7890，v2rayN 一般 10808；留空自动探测）</p>
+<p class="muted" id="chainPortHint">没有节点链接的免费 VPN：先在它软件里开启代理，再填它的本地代理端口（Clash 一般 7890，v2rayN 一般 10808；留空自动探测）</p>
 <input id="gLocalPort" type="number" placeholder="本地代理端口（可选）">
 <label><input id="gPinned" type="checkbox"> 钉死模式（不自动换 IP，注册账号用）</label>
 <br>
 <button class="btn" id="btnSaveChain">保存链式加速</button>
 <button class="btn ghost" id="btnSubEye">显示/隐藏订阅</button>
+<p class="muted" id="chainNote"></p>
 </details>
 </div><div class="card">
 <h2>🔒 隐私 · 本机零日志</h2>
@@ -362,7 +364,7 @@ input[type=number]{width:200px}
 </div></div>
 <div id="toast"></div>
 <script>
-var gCC='JP', gCCManual=false, gNodeIP='', lastPreload=null, curCountry='', warpOn=false, warpStarting=false, homeOn=false, homeStarting=false, settingsFilled=false, canHome=false, lastStatus=null;
+var gCC='JP', gCCManual=false, gNodeIP='', lastPreload=null, curCountry='', warpOn=false, warpStarting=false, homeOn=false, homeStarting=false, settingsFilled=false, canHome=false, lastStatus=null, chainOn=true, chainFilled=false;
 function toast(msg){var t=document.getElementById('toast');t.textContent=msg;t.style.display='block';setTimeout(function(){t.style.display='none';},3000);}
 var ccLabels={JP:'日本',US:'美国',KR:'韩国',GB:'英国',DE:'德国'};
 function homeLocked(){return homeOn||homeStarting;}
@@ -552,6 +554,8 @@ function poll(){
     (d.homeRank||[]).forEach(function(r){var li=document.createElement('li');li.textContent=r;hr.appendChild(li);});
     document.getElementById('gLog').textContent=d.kernelLog||'（暂无日志）';
     if(d.localPort && !document.getElementById('gLocalPort').value) document.getElementById('gLocalPort').value=d.localPort;
+    if(d.usqueEngine){document.getElementById('chainDesc').textContent='安卓版填本地代理端口（Clash/FlClash 开启后填它的端口，住宅经它拨号）。';document.getElementById('gSub').style.display='none';document.getElementById('btnSubEye').style.display='none';document.getElementById('chainPortHint').style.display='none';}
+    if(!chainFilled && typeof d.chainEnabled==='boolean'){chainFilled=true;chainOn=d.chainEnabled;document.getElementById('swChain').classList.toggle('on',chainOn);}
     if(!settingsFilled && d.endpointSetting){
       settingsFilled=true;
       var s=d.endpointSetting;
@@ -639,14 +643,16 @@ function saveSettings(kind){
     accountType:(document.querySelector('input[name=acctType]:checked')||{}).value||'warp',
     useV6:document.getElementById('useV6').checked,
     endpointText:document.getElementById('gEpManual').value,
-    endpointSubs:document.getElementById('gEpSubs').value
+    endpointSubs:document.getElementById('gEpSubs').value,
+    chainEnabled:chainOn
   };
   fetch('/api/guardian/subscription',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)})
     .then(function(r){return r.json();})
-    .then(function(d){toast((d&&d.note)?d.note:(kind==='ep'?'端点设置已保存，重新开启连接①生效':'链式加速已保存（只存本机）'),5000);poll();});
+    .then(function(d){var msg=(d&&d.note)?d.note:(kind==='ep'?'端点设置已保存，重新开启连接①生效':'链式加速已保存（只存本机）');toast(msg,5000);if(kind==='chain'){document.getElementById('chainNote').textContent=msg;}poll();});
 }
 document.getElementById('btnSaveEp').onclick=function(){saveSettings('ep');};
 document.getElementById('btnSaveChain').onclick=function(){saveSettings('chain');};
+document.getElementById('swChain').onclick=function(){chainOn=!chainOn;this.classList.toggle('on',chainOn);};
 document.getElementById('btnSubEye').onclick=function(){var i=document.getElementById('gSub');i.type=(i.type==='password'?'text':'password');};
 function exitProgram(){
   var isAndroid=navigator.userAgent.indexOf('HomeIPHunter-Android')>=0;

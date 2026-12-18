@@ -38,7 +38,7 @@ func TestPanelMobileLayout(t *testing.T) {
 	for _, want := range []string{
 		"@media (max-width:720px)", "aspect-ratio:1/1", "order:2",
 		"mhead", "androidNote", "全机接管", "VPN 权限",
-		"HomeIPHunter-Android", "住宅守护 v61.8.10",
+		"HomeIPHunter-Android", "住宅守护 v61.8.25",
 	} {
 		if !strings.Contains(html, want) {
 			t.Fatalf("面板缺手机版元素 %q", want)

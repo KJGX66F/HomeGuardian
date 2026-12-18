@@ -51,19 +51,20 @@ const (
 
 // usqueEngine 一期安卓引擎状态：隧道 + TUN 泵，断开/退出随时可停。
 type usqueEngine struct {
-	cancel  context.CancelFunc
-	cleanup func()
-	ipConn  warpIPConn // v61.8.4 H3=connectip.Conn，H2=自写 plain CONNECT
-	tun     *os.File
-	done    chan struct{}
-	up      atomic.Int64              // TUN -> 隧道字节
-	down    atomic.Int64              // 隧道 -> TUN 字节
-	dropped atomic.Int64              // 丢弃的 QUIC(UDP443) 包数
-	tcpPkts atomic.Int64              // v46 流量分类：TCP 包数
-	udpPkts atomic.Int64              // v46 流量分类：UDP（非 QUIC/DNS）包数
-	dnsPkts atomic.Int64              // v46 流量分类：DNS 包数
-	chain   atomic.Pointer[homeChain] // v47 住宅链：非空时 TUN 流量走家宽
-	acctV4  net.IP                    // v47 账户 IPv4（NAT 改写基准）
+	cancel   context.CancelFunc
+	cleanup  func()
+	ipConn   warpIPConn // v61.8.4 H3=connectip.Conn，H2=自写 plain CONNECT
+	tun      *os.File
+	done     chan struct{}
+	up       atomic.Int64              // TUN -> 隧道字节
+	down     atomic.Int64              // 隧道 -> TUN 字节
+	dropped  atomic.Int64              // 丢弃的 QUIC(UDP443) 包数
+	tcpPkts  atomic.Int64              // v46 流量分类：TCP 包数
+	udpPkts  atomic.Int64              // v46 流量分类：UDP（非 QUIC/DNS）包数
+	dnsPkts  atomic.Int64              // v46 流量分类：DNS 包数
+	chain    atomic.Pointer[homeChain] // v47 住宅链：非空时 TUN 流量走家宽
+	acctV4   net.IP                    // v47 账户 IPv4（NAT 改写基准）
+	homeOnly bool                      // v61.8.17 无 WARP 住宅专用引擎：流量只走家宽链，ipConn 为空
 }
 
 var (
@@ -159,7 +160,15 @@ type usqueAttempt struct {
 // 不再 6 台主机烧完 90 秒预算。
 func usqueAttempts(eps []masqueEndpoint) []usqueAttempt {
 	var out []usqueAttempt
-	for _, sp := range planWarpAttempts(eps, availableSNIs()) {
+	// 上次成功官方段优先；用户手动选了端点时手动优先，不插队
+	guardian.mu.Lock()
+	manual := guardian.manualEndpoint
+	guardian.mu.Unlock()
+	lastGood := ""
+	if manual == "" {
+		lastGood = loadLastGood().Name
+	}
+	for _, sp := range planWarpAttempts(eps, availableSNIs(), loadEndpointSetting().ipPref(), lastGood) {
 		proto := "H3"
 		if sp.H2 {
 			proto = "H2"
@@ -230,6 +239,17 @@ func usqueTLSConfigSNI(acct *masqueAccount, sni string) (*tls.Config, error) {
 	return cfg, nil
 }
 
+// hasIPv6Route 探本机有没有 IPv6 路由：UDP 拨号只做路由查找
+// 不发包，无路由时立刻报 network is unreachable。
+func hasIPv6Route() bool {
+	c, err := net.DialTimeout("udp6", "[2606:4700:4700::1111]:53", 2*time.Second)
+	if err != nil {
+		return false
+	}
+	c.Close()
+	return true
+}
+
 // androidWarpStart v44 安卓连接①：usque 引擎直连，不走 Mihomo。
 // opMu 已由 warpStart 持有；断开走 forceStopAll 不等 opMu。
 func androidWarpStart() error {
@@ -244,6 +264,14 @@ func androidWarpStart() error {
 	engineLogf("连接①开始：usque 引擎（MASQUE 进进程，纯 WARP 全机接管）")
 	setWarpProgress(15, "正在拉取端点池（usque 引擎）…")
 	eps := expandEndpointAltPorts(filterOfficialEndpoints(fetchMasqueEndpoints())) // v49 扩端口
+	// v61.8.11（#12）：无 IPv6 路由时剔除全部 IPv6 端点，候选
+	// 不再浪费在瞬间 unreachable 的 IPv6 上，全给 IPv4 轮试。
+	if !hasIPv6Route() {
+		if dropped := dropIPv6Endpoints(eps); len(dropped) < len(eps) {
+			usqueDiag("本机无 IPv6 路由，跳过 %d 条 IPv6 端点，候选全试 IPv4", len(eps)-len(dropped))
+			eps = dropped
+		}
+	}
 	if len(eps) == 0 {
 		return fmt.Errorf("端点池里没有可用端点（官方端点已禁用），检查网络后刷新端点再试")
 	}
@@ -462,6 +490,9 @@ func usquePump(ctx context.Context, eng *usqueEngine) {
 				}
 				continue
 			}
+			if eng.ipConn == nil {
+				continue // v61.8.17 住宅专用模式无 WARP 出口，未装链流量丢弃不黑洞外泄
+			}
 			clampTCPMSS(pkt) // v45 MSS 钳 1160 防大包 MTU 黑洞
 			icmp, err := eng.ipConn.WritePacketBuffer(buf, 1, n)
 			if err != nil {
@@ -473,25 +504,27 @@ func usquePump(ctx context.Context, eng *usqueEngine) {
 			}
 		}
 	}()
-	go func() { // 隧道 -> TUN（探活端口包分流 netstack）
-		for {
-			pkt, err := eng.ipConn.ReadPacketZeroCopy()
-			if err != nil {
-				errCh <- err
-				return
+	if eng.ipConn != nil {
+		go func() { // 隧道 -> TUN（探活端口包分流 netstack）
+			for {
+				pkt, err := eng.ipConn.ReadPacketZeroCopy()
+				if err != nil {
+					errCh <- err
+					return
+				}
+				if probeInject(pkt) {
+					continue
+				}
+				dnsCacheStore(pkt) // v49 DNS 响应存缓存
+				clampTCPMSS(pkt)   // v48 回程 SYN-ACK MSS 也钳，服务器大段不超隧道 MTU
+				eng.down.Add(int64(len(pkt)))
+				if _, err := eng.tun.Write(pkt); err != nil {
+					errCh <- err
+					return
+				}
 			}
-			if probeInject(pkt) {
-				continue
-			}
-			dnsCacheStore(pkt) // v49 DNS 响应存缓存
-			clampTCPMSS(pkt)   // v48 回程 SYN-ACK MSS 也钳，服务器大段不超隧道 MTU
-			eng.down.Add(int64(len(pkt)))
-			if _, err := eng.tun.Write(pkt); err != nil {
-				errCh <- err
-				return
-			}
-		}
-	}()
+		}()
+	}
 	go func() { // 流量日志：每 30 秒一行，日志页看得到真流量在走
 		t := time.NewTicker(30 * time.Second)
 		defer t.Stop()

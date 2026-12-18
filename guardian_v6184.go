@@ -67,29 +67,56 @@ func warpH2PlainHeaders() [][2]string {
 //  5. H2 分片握手：最多 2 台（IPv6 + IPv4 各一）。
 //
 // 首条仍是候选表第一条（手动/上次成功优先），正常首连不变。
-// 总预算：6*4+6*4+3*4+2*4+1*4+2*6 = 84 秒 < 90 秒。
-func planWarpAttempts(eps []masqueEndpoint, altSNIs []string) []warpAttemptSpec {
+// v61.8.12：固定备用端口/换名尝试大半换成随机化 IPv4 尝试
+// （随机最后一位/端口/SNI，见 guardian_v61812.go）；无 IPv6
+// 主机时（无 IPv6 路由已剔除）固定 H3/H2 各让两条给随机化，
+// H2+随机化占计划多数且靠前。有 IPv6 时前两段原样不动，
+// 不挤 IPv6 成功路径。
+// v61.8.13 官方段尾部：无 IPv6 主机时计划最尾部追加 4 条官方段
+// 随机化尝试。v61.8.23 正式放行：自动模式有 IPv6 时尾部也追加
+// 2 条官方段（188 随机化让 2 条腾预算，前面成功路径不动），
+// 手动 IPv6 不加；上次成功是官方段时解析回原条目排最前优先。
+// 总预算：有 v6 时 18*4+2*6=84 秒，无 v6 时 19*4+6=82 秒，
+// 上次成功官方段优先再加 4 秒，仍在 90 秒内。
+func planWarpAttempts(eps []masqueEndpoint, altSNIs []string, pref, lastGood string) []warpAttemptSpec {
 	var out []warpAttemptSpec
 	seenHost := map[string]bool{}
 	var distinct []masqueEndpoint
+	hasV6 := false
 	for _, ep := range eps {
+		if isIPv6Host(ep.Host) {
+			hasV6 = true
+		}
 		if !seenHost[ep.Host] {
 			seenHost[ep.Host] = true
 			distinct = append(distinct, ep)
 		}
 	}
-	// 1) H3：不同主机优先，不足 6 条用备用端口补
-	h3 := append([]masqueEndpoint{}, distinct...)
-	if len(h3) > 6 {
-		h3 = h3[:6]
+	h3Cap, h2Cap, randN := 6, 6, 4
+	officialN := 0
+	if officialSegAllowed(pref) {
+		if hasV6 {
+			officialN = 2 // v61.8.23 自动模式官方段尾部兜底
+			randN = 2     // 188 随机化让 2 条腾预算，总时长不变
+		} else {
+			officialN = 4
+		}
 	}
-	if len(h3) < 6 {
+	if !hasV6 {
+		h3Cap, h2Cap, randN = 4, 5, 4 // v61.8.13 随机化让 2 条给尾部官方段
+	}
+	// 1) H3：不同主机优先，不足上限用备用端口补
+	h3 := append([]masqueEndpoint{}, distinct...)
+	if len(h3) > h3Cap {
+		h3 = h3[:h3Cap]
+	}
+	if len(h3) < h3Cap {
 		inH3 := map[string]bool{}
 		for _, ep := range h3 {
 			inH3[ep.addr()] = true
 		}
 		for _, ep := range eps {
-			if len(h3) >= 6 {
+			if len(h3) >= h3Cap {
 				break
 			}
 			if !inH3[ep.addr()] {
@@ -98,8 +125,27 @@ func planWarpAttempts(eps []masqueEndpoint, altSNIs []string) []warpAttemptSpec 
 			}
 		}
 	}
-	for _, ep := range h3 {
+	// v61.8.25：自动模式官方段进计划前段。v61.8.24 放在
+	// H3/H2 主段（12 条串行约 48 秒）之后，冷启动预算被
+	// 死路耗掉、官方段轮到已超时（用户第一次连不上）。
+	// 现第一条正常尝试后插 1 条官方段，H3 段后插其余，
+	// 前段就试到；首条仍是正常成功路径。手动 IPv4 不变
+	// （第 7 步尾部），手动 IPv6 officialN=0 不加。
+	autoOfficial := officialN > 0 && normalizeIPPref(pref) == "auto"
+	var autoOfficialSpecs []warpAttemptSpec
+	if autoOfficial {
+		autoOfficialSpecs = officialSegAttempts(officialN, nil)
+	}
+	for i, ep := range h3 {
 		out = append(out, warpAttemptSpec{EP: ep, SNI: defaultWarpSNI, Timeout: warpH3AttemptTimeout})
+		if i == 0 && len(autoOfficialSpecs) > 0 {
+			out = append(out, autoOfficialSpecs[0])
+			autoOfficialSpecs = autoOfficialSpecs[1:]
+		}
+	}
+	if len(autoOfficialSpecs) > 0 {
+		out = append(out, autoOfficialSpecs...)
+		autoOfficialSpecs = nil
 	}
 	// 2) H2 主机排序：IPv6 > 普通 IPv4 > 投稿中继，同类保序
 	var v6Hosts, v4Hosts, relayHosts []masqueEndpoint
@@ -114,40 +160,33 @@ func planWarpAttempts(eps []masqueEndpoint, altSNIs []string) []warpAttemptSpec 
 		}
 	}
 	h2Hosts := append(append(append([]masqueEndpoint{}, v6Hosts...), v4Hosts...), relayHosts...)
-	if len(h2Hosts) > 6 {
-		h2Hosts = h2Hosts[:6]
+	if len(h2Hosts) > h2Cap {
+		h2Hosts = h2Hosts[:h2Cap]
 	}
 	for _, ep := range h2Hosts {
 		out = append(out, warpAttemptSpec{EP: ep, H2: true, SNI: defaultWarpSNI, Timeout: warpH2AttemptTimeout})
 	}
-	// 3) H2 备用端口：优先给已选 H2 主机的非 443 条目
+	// 3) H2 备用端口一条（其余预算给随机化，固定组合已被认死）
 	h2HostSet := map[string]bool{}
 	for _, ep := range h2Hosts {
 		h2HostSet[ep.Host] = true
 	}
-	altPorts := 0
 	for _, ep := range eps {
-		if altPorts >= 3 {
-			break
-		}
 		if ep.Port != 443 && h2HostSet[ep.Host] {
 			out = append(out, warpAttemptSpec{EP: ep, H2: true, SNI: defaultWarpSNI, Timeout: warpH2AttemptTimeout})
-			altPorts++
+			break
 		}
 	}
-	top := h2Hosts
-	if len(top) > 2 {
-		top = top[:2]
+	// 4) v61.8.12 随机化 IPv4：随机最后一位/端口/SNI，H2/H3 交错
+	if poolHasWarpIPv4(eps) {
+		out = append(out, randomizedIPv4Attempts(randN, nil)...)
 	}
-	// 4) 换 SNI（第一个备用名）
-	if len(altSNIs) > 0 && len(top) > 0 {
-		sni := altSNIs[0]
-		for _, ep := range top {
-			out = append(out, warpAttemptSpec{EP: ep, H2: true, SNI: sni, Timeout: warpH2AttemptTimeout})
-		}
-		out = append(out, warpAttemptSpec{EP: top[0], SNI: sni, Timeout: warpH3AttemptTimeout})
+	// 5) 换 SNI 一条 H2（第一个备用名；换名 H3 多为 datagrams
+	// 未开启，不再烧预算）
+	if len(altSNIs) > 0 && len(h2Hosts) > 0 {
+		out = append(out, warpAttemptSpec{EP: h2Hosts[0], H2: true, SNI: altSNIs[0], Timeout: warpH2AttemptTimeout})
 	}
-	// 5) H2 分片握手：IPv6 与 IPv4 各一台（没有就顺位补）
+	// 6) H2 分片握手：IPv6 与 IPv4 各一台（没有就顺位补）
 	var fragHosts []masqueEndpoint
 	for _, ep := range h2Hosts {
 		if isIPv6Host(ep.Host) {
@@ -166,6 +205,19 @@ func planWarpAttempts(eps []masqueEndpoint, altSNIs []string) []warpAttemptSpec 
 	}
 	for _, ep := range fragHosts {
 		out = append(out, warpAttemptSpec{EP: ep, H2: true, SNI: defaultWarpSNI, Fragment: true, Timeout: warpFragmentAttemptTimeout})
+	}
+	// 7) 官方段尾部兜底（手动 IPv4；自动模式已在 2.5 步提前）：
+	// 订阅官方端点仍被 filterOfficialEndpoints 过滤，这里只
+	// 追加生成尝试。手动 IPv6 时 officialN=0。
+	if officialN > 0 && !autoOfficial {
+		out = append(out, officialSegAttempts(officialN, nil)...)
+	}
+	// 8) 上次成功是官方段：原条目排最前优先（这台设备真实
+	// 通过的路），手动 IPv6 时不插。
+	if officialSegAllowed(pref) {
+		if sp, ok := parseOfficialSegName(lastGood); ok {
+			out = append([]warpAttemptSpec{sp}, out...)
+		}
 	}
 	return out
 }
@@ -303,4 +355,21 @@ func itoa(n int) string {
 		buf[i] = '-'
 	}
 	return string(buf[i:])
+}
+
+// dropIPv6Endpoints v61.8.11（#12 真机报告）：手机无 IPv6 路由时
+// 19 次候选 18 次浪费在 IPv6「network is unreachable」，只试到
+// 1 条 IPv4。无 IPv6 路由就整类剔除，候选全给 IPv4 多段/H2/
+// 备用端口/换名/分片。池里只有 IPv6 时原样返回（不制造空池）。
+func dropIPv6Endpoints(eps []masqueEndpoint) []masqueEndpoint {
+	var v4 []masqueEndpoint
+	for _, ep := range eps {
+		if !isIPv6Host(ep.Host) {
+			v4 = append(v4, ep)
+		}
+	}
+	if len(v4) == 0 {
+		return eps
+	}
+	return v4
 }

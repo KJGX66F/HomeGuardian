@@ -8,7 +8,7 @@ import (
 	"time"
 )
 
-// v61.8.10 回归（2026-12-17 真机 BUG 报告 v61.8.3）：解除钉扎后
+// v61.8.11 回归（2026-12-17 真机 BUG 报告 v61.8.3）：解除钉扎后
 // H2 全灭于 server responded with 400——标准库 CONNECT 带
 // :scheme/:path，WARP 只认 plain CONNECT。安卓 H2 必须自写帧
 // 发 plain 头；尝试计划必须多主机优先且总预算跑得完。
@@ -53,7 +53,7 @@ func TestV6184AttemptPlan(t *testing.T) {
 	for _, h := range hosts[:4] {
 		eps = append(eps, masqueEndpoint{h, 4443, "优选"})
 	}
-	plan := planWarpAttempts(eps, []string{"www.cloudflare.com", "one.one.one.one"})
+	plan := planWarpAttempts(eps, []string{"www.cloudflare.com", "one.one.one.one"}, "auto", "")
 	if len(plan) == 0 || plan[0].H2 || plan[0].EP.Host != hosts[0] {
 		t.Fatalf("首条应为候选第一台 H3: %+v", plan[0])
 	}
@@ -62,9 +62,10 @@ func TestV6184AttemptPlan(t *testing.T) {
 	seenFragment, seenAltH2 := false, false
 	for i, sp := range plan {
 		total += sp.Timeout
-		if i < 6 {
+		// v61.8.25：官方段插进计划前段（第 2 条），其余前段仍 H3 多主机
+		if i < 8 && sp.EP.Label != officialSegLabel {
 			if sp.H2 {
-				t.Fatalf("前 6 条应全 H3 多主机，第 %d 条是 H2", i)
+				t.Fatalf("前段非官方段应全 H3 多主机，第 %d 条是 H2", i)
 			}
 			h3Hosts[sp.EP.Host] = true
 		}
@@ -101,15 +102,15 @@ func TestV6184CapsuleRoundTrip(t *testing.T) {
 	if _, _, _, ok := parseH2Capsule(buf[:2]); ok {
 		t.Fatal("截断 capsule 不应解析成功")
 	}
-	if guardianVersion != "v61.8.10" || guardianVersionLabel != "v61.8.10" {
+	if guardianVersion != "v61.8.25" || guardianVersionLabel != "v61.8.25" {
 		t.Fatalf("version=%s", guardianVersion)
 	}
 	m, err := os.ReadFile("android-app/AndroidManifest.xml")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(string(m), `android:versionCode="61810"`) ||
-		!strings.Contains(string(m), `android:versionName="0.61.8.10-prototype"`) {
-		t.Fatal("android 版本未同步 v61.8.10 / 6185")
+	if !strings.Contains(string(m), `android:versionCode="61825"`) ||
+		!strings.Contains(string(m), `android:versionName="0.61.8.25-prototype"`) {
+		t.Fatal("android 版本未同步 v61.8.25 / 6185")
 	}
 }

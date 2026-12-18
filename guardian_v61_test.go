@@ -27,7 +27,7 @@ func TestV61PartialBugReportHasEndpointDetail(t *testing.T) {
 
 	r := partialBugReport(time.Second)
 	for _, want := range []string{
-		"版本：v61.8.10", "端点池：投稿中继 1条", "当前协议：h3",
+		"版本：v61.8.25", "端点池：投稿中继 1条", "当前协议：h3",
 		"当前端点：IPv6·H3", "最近端点失败明细",
 		"188.114.96.1:443：拨号失败", "已脱敏",
 	} {

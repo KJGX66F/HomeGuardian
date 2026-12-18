@@ -366,10 +366,25 @@ var reProxyName = regexp.MustCompile(`(?m)^(\s*(?:-\s*)?name:\s*).*$`)
 var reProxyNameFlow = regexp.MustCompile(`name:\s*("[^"]*"|'[^']*'|[^,}\]]+)`)
 var reProxyType = regexp.MustCompile(`(?m)(?:^|\s)type:\s*([a-z0-9-]+)`)
 
+// frontInfoKeywords 信息/保底节点名关键词：这类条目不是真节点
+// （机场订阅常把「内置·保底」「剩余流量」「到期时间」排在最前），
+// 取样前跳过，否则前 N 条全是失效保底、真节点一条取不到
+// （2026-12-18 用户 300 条订阅实锤）。
+var frontInfoKeywords = []string{"保底", "剩余流量", "到期", "过期", "官网", "订阅", "续费", "流量重置"}
+
 // parseFrontProxies 从 Clash YAML 文本提取 proxies 条目。
 // 只保留能做 TCP 前置的协议（ss/vmess/vless/trojan）；跳过占位节点
-// （server 0.0.0.0）和 SNI 指向 microsoft.com 的节点（用户规则：不向其发数据）。
+// （server 0.0.0.0）、SNI 指向 microsoft.com 的节点（用户规则：
+// 不向其发数据）和信息/保底节点。合格条目超过 limit 时全表均匀
+// 抽样（步长抽样覆盖不同地区），不再只取前 limit 条。
 func parseFrontProxies(text string, limit int) []frontProxy {
+	out, _ := parseFrontProxiesWithTotal(text, limit)
+	return out
+}
+
+// parseFrontProxiesWithTotal 同 parseFrontProxies，另返回抽样前
+// 合格条目总数，面板文案用（已解析 X 条，抽样测速 Y 条）。
+func parseFrontProxiesWithTotal(text string, limit int) ([]frontProxy, int) {
 	lines := strings.Split(text, "\n")
 	inProxies := false
 	var entries [][]string
@@ -401,7 +416,8 @@ func parseFrontProxies(text string, limit int) []frontProxy {
 	}
 	flush()
 
-	var out []frontProxy
+	// 先收集全部合格条目（保留原始块，改名在抽样后做）
+	var qualified [][]string
 	for _, e := range entries {
 		block := strings.Join(e, "\n")
 		m := reProxyType.FindStringSubmatch(block)
@@ -416,6 +432,35 @@ func parseFrontProxies(text string, limit int) []frontProxy {
 		if strings.Contains(block, "0.0.0.0") || strings.Contains(block, "microsoft.com") {
 			continue
 		}
+		origName := frontOriginalName(block)
+		if origName == "" {
+			continue // 无 name 字段无法安全改名，跳过而非生成坏引用
+		}
+		info := false
+		for _, kw := range frontInfoKeywords {
+			if strings.Contains(origName, kw) {
+				info = true
+				break
+			}
+		}
+		if info {
+			continue
+		}
+		qualified = append(qualified, e)
+	}
+	total := len(qualified)
+
+	// 全表均匀抽样：步长 = 总数/limit，覆盖前中后段不同地区
+	sampled := qualified
+	if limit > 0 && total > limit {
+		sampled = make([][]string, 0, limit)
+		for i := 0; i < limit; i++ {
+			sampled = append(sampled, qualified[i*total/limit])
+		}
+	}
+
+	var out []frontProxy
+	for _, e := range sampled {
 		name := fmt.Sprintf("前置-%02d", len(out)+1)
 		// 归一化缩进：首行 "  - "，其余行统一加两空格基准
 		norm := normalizeProxyBlock(e)
@@ -427,14 +472,22 @@ func parseFrontProxies(text string, limit int) []frontProxy {
 			// 根本没有这个名字，Mihomo 报 proxy group not found。
 			norm = reProxyNameFlow.ReplaceAllString(norm, "name: \""+name+"\"")
 		} else {
-			continue // 无 name 字段无法安全改名，跳过而非生成坏引用
+			continue
 		}
 		out = append(out, frontProxy{Name: name, Block: norm, Kind: "alt"})
-		if limit > 0 && len(out) >= limit {
-			break
-		}
 	}
-	return out
+	return out, total
+}
+
+// frontOriginalName 取条目原始 name（改名前），信息节点识别用。
+func frontOriginalName(block string) string {
+	if m := regexp.MustCompile(`(?m)^\s*(?:-\s*)?name:\s*(.+)$`).FindStringSubmatch(block); m != nil {
+		return strings.Trim(strings.TrimSpace(m[1]), "\"'")
+	}
+	if m := reProxyNameFlow.FindStringSubmatch(block); m != nil {
+		return strings.Trim(strings.TrimSpace(m[1]), "\"'")
+	}
+	return ""
 }
 
 func normalizeProxyBlock(lines []string) string {
@@ -464,16 +517,22 @@ func normalizeProxyBlock(lines []string) string {
 // （本地代理/机场订阅，连接②的加速前置，①没通时②也能靠它开）。
 func buildFrontPool() (masque []frontProxy, alt []frontProxy) {
 	masque = masqueFronts()
+	if !chainEnabled() {
+		return masque, nil // v61.8.16 总开关关：不加载机场订阅、不探测本地代理
+	}
 	alt = append(alt, detectLocalProxyFronts()...)
 	if sub := loadGuardianSub(); sub != "" {
 		if txt, err := guardianFetchText(sub); err == nil {
-			alt = append(alt, parseFrontProxies(txt, 20)...)
+			alt = append(alt, parseFrontProxies(txt, 40)...)
 		}
 	}
 	return masque, alt
 }
 
 func hasAltFrontConfig() bool {
+	if !chainEnabled() {
+		return false
+	}
 	return loadGuardianSub() != "" || len(detectLocalProxyFronts()) > 0
 }
 
@@ -947,7 +1006,11 @@ func (g *guardianState) delayTest(name string) (int, error) {
 }
 
 func (g *guardianState) delayTestTimeout(name string, timeoutMs int) (int, error) {
-	q := url.Values{"timeout": {strconv.Itoa(timeoutMs)}, "url": {traceURL}}
+	return g.delayTestURL(name, timeoutMs, traceURL)
+}
+
+func (g *guardianState) delayTestURL(name string, timeoutMs int, testURL string) (int, error) {
+	q := url.Values{"timeout": {strconv.Itoa(timeoutMs)}, "url": {testURL}}
 	code, b, err := g.ctrl("GET", "/proxies/"+url.PathEscape(name)+"/delay?"+q.Encode(), nil)
 	if err != nil {
 		return 0, err
@@ -1578,10 +1641,9 @@ func pickWarpLocked() bool {
 	var aliveAll []delayRes // v39 探活全失败时 TUN 兜底候选
 	// v39：最多 3 波。旧版池子近百条可跑 6 波，每波竞速+3 次验证
 	// 叠加几分钟，90 秒预算形同虚设；3 波后进 TUN 兜底/报错。
-	maxPlanned := waveSize * 3
-	if len(planned) > maxPlanned {
-		planned = planned[:maxPlanned]
-	}
+	// v61.8.24：正常端点最多 3 波 48 条，官方段保底保留
+	// （capWarpPlanned）——旧版整段截断会把尾部官方段切掉。
+	planned = capWarpPlanned(planned, waveSize*3)
 	for waveStart := 0; waveStart < len(planned); waveStart += waveSize {
 		if opErr() != nil {
 			return false
@@ -1990,9 +2052,12 @@ func homeStartAttempt(cc, prefIP string, warpOn bool) error {
 		alts := append([]string{}, guardian.altNames...)
 		guardian.mu.Unlock()
 		setHomeProgress(55, "正在筛选本地/机场前置…")
-		alive := guardian.parallelDelay(alts, 10000)
-		if len(alive) == 0 {
-			err := fmt.Errorf("本地代理/机场前置没测通：确认 VPN/机场已开启，或先开连接① WARP")
+		aliveRes, frontLines := guardian.parallelDelayURLs(alts, 4000, frontDelayURLs)
+		if len(aliveRes) == 0 {
+			for _, ln := range frontLines {
+				engineLogf("前置测速失败 %s", ln)
+			}
+			err := fmt.Errorf("本地代理/机场前置没测通：确认 VPN/机场已开启，或先开连接① WARP。失败明细：%s", summarizeFrontFailures(frontLines, 300))
 			guardian.mu.Lock()
 			guardian.lastError = err.Error()
 			guardian.mu.Unlock()
@@ -2000,7 +2065,7 @@ func homeStartAttempt(cc, prefIP string, warpOn bool) error {
 			sysProxyRestore()
 			return err
 		}
-		guardian.switchFront(alive[0])
+		guardian.switchFront(aliveRes[0].name)
 	} else {
 		guardian.mu.Lock()
 		wf := guardian.warpFront
@@ -2015,8 +2080,8 @@ func homeStartAttempt(cc, prefIP string, warpOn bool) error {
 	return nil
 }
 
-// pickHomeLocked v26 竞速真拨：多节点并行拨号（并发上限 8、单节点 8 秒
-// 短超时），哪条先真通就先用哪条并真流量验证，不再等全部 15 秒测完
+// pickHomeLocked v26 竞速真拨：多节点并行拨号（并发上限 8、单地址
+// 4 秒多地址兜底），哪条先真通就先用哪条并真流量验证，不再等全部测完
 // 卡在 65%；失败逐条记录原因，进度按已完成条数真实推进。
 func pickHomeLocked() bool {
 	guardian.mu.Lock()
@@ -2041,13 +2106,15 @@ func pickHomeLocked() bool {
 			sem <- struct{}{}
 			defer func() { <-sem }()
 			start := time.Now()
-			d, err := guardian.delayTestTimeout(n, 8000)
+			// v61.8.19：多地址兜底，防 1.1.1.1 直连规则误杀家宽
+			d, err := homeDelayTest(n, guardian.delayTestURL)
 			ch <- res{name: n, delay: d, elapsed: time.Since(start), err: err}
 		}(n)
 	}
 	var lines []string
 	var alive []string
 	done := 0
+	verifyTries := 0
 	deadline := time.After(50 * time.Second)
 	for done < len(names) {
 		select {
@@ -2060,7 +2127,7 @@ func pickHomeLocked() bool {
 				alive = append(alive, r.name)
 				lines = append(lines, fmt.Sprintf("%s：通了，延迟 %dms（耗时 %.1fs）", r.name, r.delay, r.elapsed.Seconds()))
 			} else {
-				lines = append(lines, fmt.Sprintf("%s：%s（耗时 %.1fs）", r.name, classifyHomeFailure(r), r.elapsed.Seconds()))
+				lines = append(lines, fmt.Sprintf("%s：%s（耗时 %.1fs，%v）", r.name, classifyHomeFailure(r), r.elapsed.Seconds(), r.err))
 			}
 			guardian.mu.Lock()
 			guardian.homeRank = append([]string{}, lines...)
@@ -2078,11 +2145,16 @@ func pickHomeLocked() bool {
 				continue
 			}
 			setHomeProgress(88, "家宽拨通了，正在真流量验证…")
-			if pr := probeOnceDetailed(); !pr.OK {
-				lines = append(lines, r.name+"：拨号通但真流量不通（"+pr.Err+"），换下一条")
+			verifyTries++
+			if why := verifyHomeTrafficConnect(); why != "" {
+				lines = append(lines, r.name+"：拨号通但真流量不通（"+why+"），换下一条")
 				guardian.mu.Lock()
 				guardian.homeRank = append([]string{}, lines...)
 				guardian.mu.Unlock()
+				if verifyTries >= maxHomeVerifyTries {
+					lines = append(lines, "已真验证 3 条家宽均不通，停止重试")
+					done = len(names)
+				}
 				continue
 			}
 			guardian.mu.Lock()
@@ -2115,9 +2187,14 @@ func pickHomeLocked() bool {
 			done = len(names)
 		}
 	}
+	// v61.8.19：逐条失败原因写日志 + lastError 带明细，
+	// 兜底 BUG 报告（不带面板列表）也能定位。
+	for _, ln := range lines {
+		engineLogf("家宽拨号失败 %s", ln)
+	}
 	guardian.mu.Lock()
 	guardian.homeRank = lines
-	guardian.lastError = "家宽拨号失败：本批节点无一真通（逐条原因看下方列表），换个国家或点刷新家宽节点再试（连接①不受影响）"
+	guardian.lastError = "家宽拨号失败：本批节点无一真通，换个国家或点刷新家宽节点再试（连接①不受影响）。失败明细：" + homeFailureSummary(lines)
 	guardian.lastProbeOK = false
 	guardian.mu.Unlock()
 	return false
@@ -2236,6 +2313,12 @@ func (g *guardianState) parallelDelayDetailed(names []string, timeoutMs int) []d
 // parallelDelayReport 并发测一批，返回活着的 + 每条结果行（端点/耗时/失败类型），
 // 面板逐条显示，不再只剩一句"全部不可用"。
 func (g *guardianState) parallelDelayReport(names []string, timeoutMs int) ([]delayRes, []string) {
+	return g.parallelDelayReportWith(names, timeoutMs, timeoutMs+3000, func(n string) (int, error) {
+		return g.delayTestTimeout(n, timeoutMs)
+	})
+}
+
+func (g *guardianState) parallelDelayReportWith(names []string, timeoutMs, collectMs int, testFn func(string) (int, error)) ([]delayRes, []string) {
 	ch := make(chan delayRes, len(names))
 	var wg sync.WaitGroup
 	for _, n := range names {
@@ -2243,13 +2326,13 @@ func (g *guardianState) parallelDelayReport(names []string, timeoutMs int) ([]de
 		go func(n string) {
 			defer wg.Done()
 			start := time.Now()
-			d, err := g.delayTestTimeout(n, timeoutMs)
+			d, err := testFn(n)
 			ch <- delayRes{name: n, delay: d, elapsed: time.Since(start), err: err}
 		}(n)
 	}
 	go func() { wg.Wait(); close(ch) }()
 	// v33：等结果挂连接 context，取消/超时立刻返回不等慢节点
-	collectDeadline := time.NewTimer(time.Duration(timeoutMs)*time.Millisecond + 3*time.Second)
+	collectDeadline := time.NewTimer(time.Duration(collectMs) * time.Millisecond)
 	defer collectDeadline.Stop()
 	var collected []delayRes
 collect:
@@ -2427,6 +2510,10 @@ func (g *guardianState) tick(probeCount int) {
 		return
 	}
 	ok := probeOnce()
+	if homeOn && !isAndroid() {
+		// v61.8.14：电脑版住宅中途双探（IP+域名），数据面死能发现
+		ok = verifyHomeTraffic() == ""
+	}
 	if homeOn {
 		g.mu.Lock()
 		g.lastProbeOK = ok
@@ -2536,14 +2623,14 @@ func (g *guardianState) failover() {
 			continue
 		}
 		seen[c] = true
-		if _, err := g.delayTest(c); err != nil {
+		if _, err := homeDelayTest(c, g.delayTestURL); err != nil {
 			continue
 		}
 		if err := g.switchHome(c); err != nil {
 			continue
 		}
 		g.switchExit(guardianHomeGroup)
-		if !probeOnce() {
+		if verifyHomeTrafficConnect() != "" {
 			continue
 		}
 		g.mu.Lock()
@@ -2579,9 +2666,8 @@ func (g *guardianState) failover() {
 		}
 		g.switchExit(guardianHomeGroup)
 	}
-	g.mu.Lock()
-	g.lastError = "全部家宽节点拨号失败，前置或节点池可能暂时不可用，守护会继续重试"
-	g.mu.Unlock()
+	// v61.8.14：全不过降级回纯 WARP，不长期假报住宅连通
+	g.degradeHomeToWarp()
 }
 
 func (g *guardianState) refillBackups(exclude string) {
@@ -2593,7 +2679,7 @@ func (g *guardianState) refillBackups(exclude string) {
 		if n == exclude {
 			continue
 		}
-		if _, err := g.delayTest(n); err == nil {
+		if _, err := homeDelayTest(n, g.delayTestURL); err == nil {
 			alive = append(alive, n)
 			if len(alive) >= 2 {
 				break
@@ -2709,7 +2795,7 @@ func guardianStatus() map[string]interface{} {
 		"failovers": guardian.failovers, "lastProbeOK": guardian.lastProbeOK,
 		"lastProbeError": guardian.lastProbeError, "lastProbeTarget": guardian.lastProbeTarget,
 		"probeDiag": guardian.probeDiag, "warpProto": guardian.warpProto,
-		"lastError": guardian.lastError, "hasSubscription": loadGuardianSub() != "", "localPort": loadGuardianLocalPort(),
+		"lastError": guardian.lastError, "hasSubscription": loadGuardianSub() != "", "localPort": loadGuardianLocalPort(), "chainEnabled": chainEnabled(),
 		"mixedPort": mixedPort(), "ctrlPort": ctrlPort(), "dnsPort": guardianDNSPort(), "phase": guardian.phase,
 		"trafficUp": trafficUp, "trafficDown": trafficDown,
 		"startedAt": func() string {
@@ -3264,9 +3350,19 @@ func guardianRoutes(mux *http.ServeMux) {
 			AccountType  string            `json:"accountType"`
 			Links        map[string]string `json:"links"`
 			UseV6        *bool             `json:"useV6"`
+			ChainEnabled *bool             `json:"chainEnabled"`
 		}
 		json.NewDecoder(io.LimitReader(r.Body, 64<<10)).Decode(&j)
-		saveGuardianSub(strings.TrimSpace(j.URL))
+		if j.ChainEnabled != nil {
+			saveChainEnabled(*j.ChainEnabled)
+		}
+		// v61.8.16 开关关时保留已保存订阅：面板回填的是打码占位，
+		// 空值不删订阅，重新打开开关直接恢复使用。
+		// v61.8.21 安卓面板已隐藏订阅输入框，保存时 URL 恒为空，
+		// 空值保留旧订阅防误删（电脑版清空订阅行为不变）。
+		if strings.TrimSpace(j.URL) != "" || (chainEnabled() && !isAndroid()) {
+			saveGuardianSub(strings.TrimSpace(j.URL))
+		}
 		saveGuardianLocalPort(strings.TrimSpace(j.LocalPort))
 		setting := loadEndpointSetting()
 		if j.AccountType != "" {
@@ -3300,8 +3396,23 @@ func guardianRoutes(mux *http.ServeMux) {
 		if inv > 0 {
 			note += "有端点格式不对，每行填 IP:端口。"
 		}
+		chainNodes, chainNote := 0, ""
+		if chainEnabled() && !isAndroid() {
+			chainNodes, chainNote = countChainNodes(loadGuardianSub())
+		} else if chainEnabled() {
+			// 安卓无订阅输入，不报解析节点数，避免误导。
+		} else {
+			chainNote = "链式加速已关：不走机场/本地代理前置，住宅只经连接① WARP（订阅已保留，打开开关恢复）"
+		}
+		if chainNote != "" {
+			if note != "" {
+				note += " "
+			}
+			note += chainNote
+		}
 		writeJSON(w, map[string]interface{}{"ok": true, "hasSubscription": loadGuardianSub() != "",
-			"manualAccepted": acc, "manualOfficialRejected": offRej, "manualInvalid": inv, "note": note})
+			"manualAccepted": acc, "manualOfficialRejected": offRej, "manualInvalid": inv, "note": note,
+			"chainNodes": chainNodes, "chainEnabled": chainEnabled()})
 	})
 }
 

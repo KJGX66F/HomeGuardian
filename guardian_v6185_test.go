@@ -7,7 +7,7 @@ import (
 	"time"
 )
 
-// v61.8.10 回归（2026-12-17 真机 BUG 报告 v61.8.4）：
+// v61.8.11 回归（2026-12-17 真机 BUG 报告 v61.8.4）：
 // H3 多台 handshake_failure/超时，H2 plain 仍 400。标准库与
 // 手写帧同为 400，请求形态排除；旧计划 H2 只试前 3 台，
 // IPv6 c602 与备用端口没轮到，400 响应内容被丢弃看不到真因。
@@ -28,14 +28,15 @@ func TestV6185AttemptPlanCoverage(t *testing.T) {
 		{"188.114.97.1", 4443, "优选快照"},
 		{"188.114.98.1", 8095, "优选快照"},
 	}
-	plan := planWarpAttempts(eps, []string{"www.cloudflare.com"})
+	plan := planWarpAttempts(eps, []string{"www.cloudflare.com"}, "auto", "")
 	var total time.Duration
 	h2Default := map[string]bool{}
 	altPort, frag := 0, 0
 	firstH2 := -1
 	for i, sp := range plan {
 		total += sp.Timeout
-		if sp.H2 && firstH2 < 0 {
+		// v61.8.25 官方段进前段，H2 主段首条仍应为 IPv6（官方段除外）
+		if sp.H2 && firstH2 < 0 && sp.EP.Label != officialSegLabel {
 			firstH2 = i
 		}
 		if sp.H2 && sp.SNI == defaultWarpSNI && !sp.Fragment {
@@ -105,15 +106,15 @@ func TestV6185H2RejectDiagnostics(t *testing.T) {
 	if !found {
 		t.Fatal("plain CONNECT 头缺空 user-agent")
 	}
-	if guardianVersion != "v61.8.10" || guardianVersionLabel != "v61.8.10" {
+	if guardianVersion != "v61.8.25" || guardianVersionLabel != "v61.8.25" {
 		t.Fatalf("version=%s", guardianVersion)
 	}
 	m, err := os.ReadFile("android-app/AndroidManifest.xml")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(string(m), `android:versionCode="61810"`) ||
-		!strings.Contains(string(m), `android:versionName="0.61.8.10-prototype"`) {
-		t.Fatal("android 版本未同步 v61.8.10 / 6185")
+	if !strings.Contains(string(m), `android:versionCode="61825"`) ||
+		!strings.Contains(string(m), `android:versionName="0.61.8.25-prototype"`) {
+		t.Fatal("android 版本未同步 v61.8.25 / 6185")
 	}
 }

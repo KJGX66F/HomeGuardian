@@ -53,7 +53,7 @@ func TestV6189ReadFileTail(t *testing.T) {
 }
 
 func TestV6189Version(t *testing.T) {
-	if guardianVersion != "v61.8.10" || guardianVersionLabel != "v61.8.10" {
-		t.Fatal("版本不是 v61.8.10")
+	if guardianVersion != "v61.8.25" || guardianVersionLabel != "v61.8.25" {
+		t.Fatal("版本不是 v61.8.25")
 	}
 }
