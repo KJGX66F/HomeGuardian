@@ -13,7 +13,7 @@
 
 纯小白照着视频做就行：**[▶ 住宅守护使用视频教程（电脑版，YouTube）](https://www.youtube.com/watch?v=66eOYVhqXUo)**（完整教程，从头看）
 
-安卓版实测中，视频教程随后补上；操作和电脑版一样，打开点一键连接即可。
+**[▶ 住宅守护使用视频教程（安卓版，YouTube）](https://www.youtube.com/watch?v=-IQlIj_xhYc)**（操作和电脑版一样，打开点一键连接即可）
 
 三步上手：
 
