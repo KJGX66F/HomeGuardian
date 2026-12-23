@@ -64,3 +64,7 @@
 - 内核为官方 Mihomo（GPL-3.0）独立二进制，首次开启释放到缓存目录；Windows 用 amd64-compatible 兼容构建（老 CPU 也能跑）
 - 本项目免费开源，仅供学习测试，严禁商用（见 LICENSE）
 - 住宅节点来源 vpngate.net（志愿者免费节点，约四成握手失败）
+
+## Star History
+
+[![Star History Chart](https://api.star-history.com/svg?repos=KJGX66F/HomeGuardian&type=Date)](https://star-history.com/#KJGX66F/HomeGuardian&Date)
